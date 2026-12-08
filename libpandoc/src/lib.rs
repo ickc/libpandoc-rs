@@ -36,7 +36,7 @@
 //! ```
 //!
 //! The library is found at build time by `libpandoc-sys` (`$LIBPANDOC_PREFIX`
-//! or a conda environment), and must be libpandoc 1.16 or a later 1.x:
+//! or a conda environment), and must be libpandoc 1.17 or a later 1.x:
 //! checked once, at the first call, which otherwise fails naming both
 //! versions (and so is libpandoc.wasm, for the directory sandbox).
 //!
@@ -871,9 +871,10 @@ impl<'a> Filter<'a> {
 
     /// The include step built into libpandoc (1.15),
     /// [panclude](https://github.com/ickc/panclude): the `include` attribute
-    /// of code blocks and divs, filled from files read only inside its
-    /// roots, here the main document's directory (the working directory
-    /// when the input is given), none under pandoc's sandbox. Put first,
+    /// of code blocks, divs and (from 1.17) an image alone in its paragraph,
+    /// filled from files read only inside its roots, here the main
+    /// document's directory (the working directory when the input is
+    /// given), none under pandoc's sandbox. Put first,
     /// so that the filters after it see the files' content as if the
     /// document held it: a wasm filter given no directory too. One of
     /// pandoc's own, it ends a run of filters of this process (the README's

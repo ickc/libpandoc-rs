@@ -290,6 +290,60 @@ fn it_ends_a_run() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+/// `doc/doc.md` holding `text`, read as markdown without figures made of
+/// images (a figure would hold the div), with the step: its blocks.
+fn blocks_of(base: &Path, text: &str) -> Value {
+    std::fs::write(base.join("doc/doc.md"), text).unwrap();
+    let options = json!({
+        "input-files": [base.join("doc/doc.md")],
+        "from": "markdown-implicit_figures",
+        "to": "json",
+    });
+    let out = convert_with(&options, None, vec![Filter::panclude()]).unwrap();
+    assert!(warnings(&out).is_empty(), "{:?}", warnings(&out));
+    let doc: Value = serde_json::from_str(&out.text()).unwrap();
+    doc["blocks"].clone()
+}
+
+/// The blocks of `text`, read the same way, with no step.
+fn blocks_written(text: &str) -> Value {
+    let options = json!({"from": "markdown-implicit_figures", "to": "json"});
+    let out = libpandoc::convert(&options, Some(text.as_bytes())).unwrap();
+    let doc: Value = serde_json::from_str(&out.text()).unwrap();
+    doc["blocks"].clone()
+}
+
+/// An image alone in its paragraph naming a file (libpandoc 1.17): a div
+/// with no attributes holds the paragraph, then the file's blocks; the
+/// image keeps what is its own, and `include` is gone from it.
+#[test]
+fn an_image_alone_in_its_paragraph_includes() {
+    let base = tree("image");
+    std::fs::write(base.join("doc/part.md"), "hello *from the part*\n").unwrap();
+    let blocks = blocks_of(
+        &base,
+        "![the caption](pic.png){.wide include=\"part.md\"}\n",
+    );
+    let written = "<div>\n\n![the caption](pic.png){.wide}\n\nhello *from the part*\n\n</div>\n";
+    assert_eq!(blocks, blocks_written(written));
+    assert_eq!(blocks[0]["t"], "Div", "{blocks}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// An image among other text is no include: left as it was, its `include`
+/// too, without a warning.
+#[test]
+fn an_image_among_other_text_is_left_alone() {
+    let base = tree("image-among");
+    std::fs::write(base.join("doc/part.md"), "hello *from the part*\n").unwrap();
+    let text = "see ![the caption](pic.png){include=\"part.md\"} here\n";
+    let blocks = blocks_of(&base, text);
+    assert_eq!(blocks, blocks_written(text));
+    assert!(blocks.to_string().contains("part.md"), "{blocks}");
+    assert!(!blocks.to_string().contains("hello"), "{blocks}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 #[cfg(feature = "wasm")]
 mod wasm {
     use std::path::PathBuf;
