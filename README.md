@@ -94,7 +94,7 @@ on. It stops what `"timeout"` stops (in the directory sandbox, the whole
 conversion, Lua included: the module is stopped from outside, by
 wasmtime's epoch, which also brings other wasm runs' time limits one tick,
 10 ms, nearer; loading the module can't be interrupted: a cancel during
-it stops the call once the module has loaded, 0.2 s from wasmtime's cache,
+it stops the call once the module has loaded, 30 ms from the cache,
 a first compilation's tens of seconds otherwise). A token stays cancelled, serves any number of calls, is
 `Send` and `Sync`, and is freed when its last clone is dropped.
 Untrusted options take it inside the key the host writes, `"untrusted":
