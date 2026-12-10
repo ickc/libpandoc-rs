@@ -547,6 +547,15 @@ fn cache_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(&dir).ok()?;
+    // a directory already there that others can write is not used: what is
+    // mapped from it runs as this user
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(&dir).ok()?.permissions().mode() & 0o022 != 0 {
+            return None;
+        }
+    }
     Some(dir)
 }
 
