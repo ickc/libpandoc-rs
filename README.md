@@ -516,8 +516,17 @@ directories; documents built to use time or memory beyond the limits you
 set; bugs in wasmtime or in this host.
 
 **What it costs** (pandoc's MANUAL, markdown to HTML, one run of
-`pandocrs`, 32 threads): 2.1 s and 0.96 GB at most against 0.6 s and
-0.35 GB natively. The first run compiles the 60 MB module, once, then
+`pandocrs`, 32 threads): 1.8 s and 0.51 GB at most against 0.6 s and
+0.37 GB natively. pandoc runs 3 to 5 times slower in the module than
+natively (the markdown reader most), and each conversion starts a fresh
+instance (under 1 ms; its memory, 40 to 100 MB for a page, is freed
+after). The compiled module, about 430 MB, is kept in
+`libpandoc/compiled` in your cache directory (`~/.cache`,
+`~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows; a version
+unused for 14 days is removed) and mapped by each process: 30 ms to
+load, and only the pages pandoc runs take memory (before, wasmtime's
+cache was decompressed into memory and copied: 0.25 s and 0.96 GB). The
+first run compiles the 60 MB module, once, then
 wasmtime caches it (65 MB): 20 s, and **about 8 GB of memory**, RAM and
 swap together. No setting of wasmtime's lowers that (compiling on one
 thread, unoptimised, without address maps or unwind info: 7.5 to 8 GB
