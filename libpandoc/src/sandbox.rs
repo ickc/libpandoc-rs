@@ -44,8 +44,9 @@
 //! the time limit does.
 //!
 //! The module: `$LIBPANDOC_WASM`, else the one libpandoc-sys found or
-//! downloaded at build time. Compiled once per process, and cached on disk
-//! by wasmtime's cache (the first compilation takes seconds to minutes).
+//! downloaded at build time. Compiled once (seconds to minutes), into
+//! wasmtime's cache and a file of this user's cache that each process maps
+//! (`module`).
 
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
@@ -442,22 +443,12 @@ fn run_hook(
 // ---------------------------------------------------------------------------
 // The module
 
-/// The module, compiled once (and cached on disk by wasmtime).
+/// The module, loaded once per process (`module`).
 fn instance_pre() -> Result<&'static InstancePre<Host>> {
     static PRE: OnceLock<Result<InstancePre<Host>, String>> = OnceLock::new();
     PRE.get_or_init(|| {
-        let path = std::env::var_os(WASM_VAR)
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .or(option_env!("LIBPANDOC_WASM_BUILT").map(PathBuf::from))
-            .ok_or_else(|| {
-                format!(
-                    "a sandbox runs pandoc in libpandoc.wasm, and there is none: \
-                     set {WASM_VAR}, or build with libpandoc-sys's `download` feature"
-                )
-            })?;
-        let module = Module::from_file(engine(), &path)
-            .map_err(|e| format!("{}: not libpandoc.wasm: {e}", path.display()))?;
+        let path = wasm_path()?;
+        let module = module(&path)?;
         let mut linker: Linker<Host> = Linker::new(engine());
         p1::add_to_linker_sync(&mut linker, |h| &mut h.wasi).map_err(|e| e.to_string())?;
         linker
@@ -469,6 +460,142 @@ fn instance_pre() -> Result<&'static InstancePre<Host>> {
     })
     .as_ref()
     .map_err(|e| Error::new("PandocAppError", e.clone()))
+}
+
+/// libpandoc.wasm: `$LIBPANDOC_WASM`, else the one libpandoc-sys found.
+fn wasm_path() -> Result<PathBuf, String> {
+    std::env::var_os(WASM_VAR)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or(option_env!("LIBPANDOC_WASM_BUILT").map(PathBuf::from))
+        .ok_or_else(|| {
+            format!(
+                "a sandbox runs pandoc in libpandoc.wasm, and there is none: \
+                 set {WASM_VAR}, or build with libpandoc-sys's `download` feature"
+            )
+        })
+}
+
+/// libpandoc.wasm compiled. The compiled code (about 430 MB) is mapped from
+/// a file in this user's cache, `libpandoc/compiled/<module's hash>-<engine's>.cwasm`,
+/// written by this function: only the pages pandoc runs are read into
+/// memory, they are shared by every process using it, and loading takes tens
+/// of milliseconds. Without that file, the module is compiled as before
+/// (from wasmtime's cache: its 65 MB, decompressed whole into memory, then
+/// copied) and the file written for the next process; without a cache
+/// directory, or if writing fails, nothing is written.
+fn module(path: &Path) -> Result<Module, String> {
+    let wasm = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let compiled = cache_dir().map(|d| d.join(compiled_name(&wasm)));
+    if let Some(file) = compiled.as_deref().filter(|f| f.is_file()) {
+        // SAFETY: the file is one this function wrote (below: `serialize`,
+        // written whole under another name, then renamed into place, never
+        // changed after), in a directory of this user's own that only they
+        // can write, as wasmtime's own cache trusts its files; anyone who
+        // can change it can run code as this user already. wasmtime checks
+        // that it was made by this version with this engine's settings, and
+        // refuses it otherwise (then it is made again).
+        if let Ok(m) = unsafe { Module::deserialize_file(engine(), file) } {
+            prune(file);
+            return Ok(m);
+        }
+    }
+    let module = Module::new(engine(), &wasm)
+        .map_err(|e| format!("{}: not libpandoc.wasm: {e}", path.display()))?;
+    if let (Some(file), Ok(bytes)) = (compiled, module.serialize()) {
+        let _ = write_whole(&file, &bytes);
+        prune(&file);
+    }
+    Ok(module)
+}
+
+/// The compiled file's name: the module's SHA-256 and the engine's
+/// compatibility hash (another wasmtime, or other settings, another file).
+fn compiled_name(wasm: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::hash::{Hash, Hasher};
+    let module: String = Sha256::digest(wasm)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut h = std::hash::DefaultHasher::new();
+    engine().precompile_compatibility_hash().hash(&mut h);
+    format!("{module}-{:016x}.cwasm", h.finish())
+}
+
+/// This user's cache directory for libpandoc.wasm compiled, made if missing
+/// (private to the user on Unix): `libpandoc/compiled` in
+/// `$XDG_CACHE_HOME` (`~/.cache`), `~/Library/Caches` on macOS,
+/// `%LOCALAPPDATA%` on Windows (`libpandoc` is libpandoc-python's too). None
+/// if there is no such directory to be had.
+fn cache_dir() -> Option<PathBuf> {
+    let var = |k| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Caches"))
+    } else {
+        var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|h| h.join(".cache")))
+    }?;
+    let dir = base.join("libpandoc").join("compiled");
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&dir).ok()?;
+    // a directory already there that others can write is not used: what is
+    // mapped from it runs as this user
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(&dir).ok()?.permissions().mode() & 0o022 != 0 {
+            return None;
+        }
+    }
+    Some(dir)
+}
+
+/// Write `bytes` to `file` whole or not at all: into a file of its own
+/// first, renamed into place, so that a process mapping the file never sees
+/// it change, and one that stops midway leaves no half of it.
+fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    let r = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, file));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// How long a compiled module unused stays in the cache (one each version of
+/// libpandoc.wasm and wasmtime: 430 MB each).
+const UNUSED: Duration = Duration::from_secs(14 * 24 * 3600);
+
+/// `file` used now; the other files of its directory unused for
+/// [`UNUSED`] removed (an older version's, a write that stopped midway).
+fn prune(file: &Path) {
+    let now = std::time::SystemTime::now();
+    if let Ok(f) = std::fs::File::options().append(true).open(file) {
+        let _ = f.set_modified(now);
+    }
+    let Some(dir) = file.parent() else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| now.duration_since(t).is_ok_and(|d| d > UNUSED));
+        if p != file && old && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// The module's instance: its WASI context, limits, and the way to the
@@ -1032,4 +1159,96 @@ pub(crate) fn main<S: AsRef<str>>(
         eprintln!("{note}");
     }
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_compiled_module_is_kept_and_mapped() {
+        let Some(dir) = cache_dir() else {
+            return; // no cache directory here: nothing kept, nothing to test
+        };
+        instance_pre().unwrap();
+        let path = wasm_path().unwrap();
+        let file = dir.join(compiled_name(&std::fs::read(&path).unwrap()));
+        assert!(file.is_file(), "{} was not written", file.display());
+        // loaded again: mapped from that file, the same module
+        let m = module(&path).unwrap();
+        assert!(m.get_export("pandoc_convert_filters").is_some());
+        // and nothing of this process's left half written
+        let mine = format!(".{}.tmp", std::process::id());
+        let names = dir.read_dir().unwrap().flatten().map(|e| e.file_name());
+        assert!(
+            !names
+                .into_iter()
+                .any(|n| n.to_string_lossy().ends_with(&mine))
+        );
+    }
+
+    #[test]
+    fn a_damaged_file_is_made_again() {
+        let Some(dir) = cache_dir() else { return };
+        instance_pre().unwrap();
+        // a module of its own, so that the real one is not touched
+        let t = TempDir::new().unwrap();
+        let wasm = t.0.join("tiny.wasm");
+        // (module (func (export "f")))
+        std::fs::write(
+            &wasm,
+            b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x07\x05\x01\x01f\0\0\x0a\x04\x01\x02\0\x0b",
+        )
+        .unwrap();
+        let file = dir.join(compiled_name(&std::fs::read(&wasm).unwrap()));
+        std::fs::write(&file, b"not a compiled module").unwrap();
+        let m = module(&wasm).unwrap();
+        assert!(m.get_export("f").is_some());
+        // written again whole: it loads
+        // SAFETY: written just now by `module`, from `serialize`.
+        let again = unsafe { Module::deserialize_file(engine(), &file) };
+        std::fs::remove_file(&file).unwrap();
+        assert!(again.unwrap().get_export("f").is_some());
+    }
+
+    #[test]
+    fn unused_files_are_pruned() {
+        let t = TempDir::new().unwrap();
+        let at = |n: &str| t.0.join(n);
+        let long_ago = std::time::SystemTime::now() - UNUSED - Duration::from_secs(60);
+        for n in ["used.cwasm", "old.cwasm", "old.cwasm.1.tmp", "recent.cwasm"] {
+            std::fs::write(at(n), b"x").unwrap();
+        }
+        for n in ["used.cwasm", "old.cwasm", "old.cwasm.1.tmp"] {
+            let f = std::fs::File::options().append(true).open(at(n)).unwrap();
+            f.set_modified(long_ago).unwrap();
+        }
+        prune(&at("used.cwasm"));
+        assert!(at("used.cwasm").is_file());
+        assert!(at("recent.cwasm").is_file());
+        assert!(!at("old.cwasm").exists());
+        assert!(!at("old.cwasm.1.tmp").exists());
+        // used now: kept by the next prune
+        let m = std::fs::metadata(at("used.cwasm"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(m.elapsed().unwrap() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn written_whole() {
+        let t = TempDir::new().unwrap();
+        let f = t.0.join("a.cwasm");
+        write_whole(&f, b"one").unwrap();
+        write_whole(&f, b"two").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"two");
+        let names: Vec<_> =
+            t.0.read_dir()
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+        assert_eq!(names.len(), 3, "{names:?}"); // a.cwasm, tmp/ and nowhere/ (TempDir's)
+    }
 }

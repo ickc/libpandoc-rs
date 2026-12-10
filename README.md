@@ -94,7 +94,7 @@ on. It stops what `"timeout"` stops (in the directory sandbox, the whole
 conversion, Lua included: the module is stopped from outside, by
 wasmtime's epoch, which also brings other wasm runs' time limits one tick,
 10 ms, nearer; loading the module can't be interrupted: a cancel during
-it stops the call once the module has loaded, 0.2 s from wasmtime's cache,
+it stops the call once the module has loaded, 30 ms from the cache,
 a first compilation's tens of seconds otherwise). A token stays cancelled, serves any number of calls, is
 `Send` and `Sync`, and is freed when its last clone is dropped.
 Untrusted options take it inside the key the host writes, `"untrusted":
@@ -516,8 +516,17 @@ directories; documents built to use time or memory beyond the limits you
 set; bugs in wasmtime or in this host.
 
 **What it costs** (pandoc's MANUAL, markdown to HTML, one run of
-`pandocrs`, 32 threads): 2.1 s and 0.96 GB at most against 0.6 s and
-0.35 GB natively. The first run compiles the 60 MB module, once, then
+`pandocrs`, 32 threads): 1.8 s and 0.51 GB at most against 0.6 s and
+0.37 GB natively. pandoc runs 3 to 5 times slower in the module than
+natively (the markdown reader most), and each conversion starts a fresh
+instance (under 1 ms; its memory, 40 to 100 MB for a page, is freed
+after). The compiled module, about 430 MB, is kept in
+`libpandoc/compiled` in your cache directory (`~/.cache`,
+`~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows; a version
+unused for 14 days is removed) and mapped by each process: 30 ms to
+load, and only the pages pandoc runs take memory (before, wasmtime's
+cache was decompressed into memory and copied: 0.25 s and 0.96 GB). The
+first run compiles the 60 MB module, once, then
 wasmtime caches it (65 MB): 20 s, and **about 8 GB of memory**, RAM and
 swap together. No setting of wasmtime's lowers that (compiling on one
 thread, unoptimised, without address maps or unwind info: 7.5 to 8 GB
