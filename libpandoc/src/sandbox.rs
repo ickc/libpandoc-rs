@@ -74,6 +74,10 @@ pub(crate) const READ_VAR: &str = "LIBPANDOC_SANDBOX";
 pub(crate) const WRITE_VAR: &str = "LIBPANDOC_SANDBOX_WRITE";
 /// The environment variable naming libpandoc.wasm.
 pub(crate) const WASM_VAR: &str = "LIBPANDOC_WASM";
+/// The environment variable naming a directory of libpandoc.wasm compiled
+/// ahead (`<module's SHA-256>.cwasm`), looked in before the user's cache:
+/// an application's own, shipped with it ([`shipped`]).
+pub(crate) const COMPILED_VAR: &str = "LIBPANDOC_COMPILED_DIR";
 
 /// The host's own directories in the module: the private temporary
 /// directory, and an empty one, read-only, as the working directory when
@@ -491,8 +495,17 @@ fn wasm_path() -> Result<PathBuf, String> {
 /// file is written whole, then mapped. Without a cache directory, or if
 /// writing fails, the module is compiled into memory alone, as each process
 /// then does.
+///
+/// First, if `$LIBPANDOC_COMPILED_DIR` is set, the module compiled ahead in
+/// that directory is mapped ([`shipped`]); refused or missing, it is said on
+/// standard error and the rest goes as above.
 fn module(path: &Path) -> Result<Module, String> {
     let wasm = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(dir) = compiled_dir()
+        && let Some(m) = shipped(&dir, &wasm, true)
+    {
+        return Ok(m);
+    }
     let Some(file) = cache_dir().map(|d| d.join(compiled_name(&wasm))) else {
         return in_memory(compile(&wasm, path)?);
     };
@@ -530,6 +543,53 @@ fn mapped(file: &Path) -> Option<Module> {
     let m = unsafe { Module::deserialize_file(engine(), file) }.ok()?;
     prune(file);
     Some(m)
+}
+
+/// `$LIBPANDOC_COMPILED_DIR`, if set.
+fn compiled_dir() -> Option<PathBuf> {
+    std::env::var_os(COMPILED_VAR)
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The module compiled ahead for `wasm` in `dir` (`<wasm's SHA-256>.cwasm`,
+/// as `precompile_module` makes it: an application's, made when it was
+/// built by the same libpandoc and wasmtime), mapped read-only: never
+/// written, never marked used, never removed. The name ties it to this
+/// libpandoc.wasm; wasmtime refuses it if another version or other settings
+/// made it, or if it needs a feature this processor lacks (it is not named
+/// by the engine's hash, which counts the features this processor has, so
+/// that one file serves every processor of an architecture that has what it
+/// was compiled for). None if it is not there or is refused, said on
+/// standard error when `say`.
+fn shipped(dir: &Path, wasm: &[u8], say: bool) -> Option<Module> {
+    let file = dir.join(format!("{}.cwasm", wasm_hash(wasm)));
+    if !file.is_file() {
+        if say {
+            eprintln!(
+                "libpandoc: no {} (libpandoc.wasm compiled ahead): compiled for this user instead",
+                file.display()
+            );
+        }
+        return None;
+    }
+    // SAFETY: the directory is one the program running libpandoc names as
+    // its own (an application's bundle, signed with it): what is in it is
+    // trusted as that program's own code is, and anyone who can change it
+    // can change the program. wasmtime checks that it was made by this
+    // version with compatible settings and refuses it otherwise.
+    match unsafe { Module::deserialize_file(engine(), &file) } {
+        Ok(m) => Some(m),
+        Err(e) => {
+            if say {
+                eprintln!(
+                    "libpandoc: {} not taken ({e}): compiled for this user instead",
+                    file.display()
+                );
+            }
+            None
+        }
+    }
 }
 
 /// The module from what [`compile`] gave, copied into memory of its own.
@@ -593,6 +653,11 @@ pub(crate) fn prepared() -> bool {
     let Ok(wasm) = std::fs::read(&path) else {
         return false;
     };
+    if let Some(dir) = compiled_dir()
+        && shipped(&dir, &wasm, false).is_some()
+    {
+        return true;
+    }
     cache_dir().is_some_and(|d| d.join(compiled_name(&wasm)).is_file())
 }
 
@@ -605,15 +670,20 @@ pub(crate) fn prepare() -> Result<()> {
 /// The compiled file's name: the module's SHA-256 and the engine's
 /// compatibility hash (another wasmtime, or other settings, another file).
 fn compiled_name(wasm: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
     use std::hash::{Hash, Hasher};
-    let module: String = Sha256::digest(wasm)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let module = wasm_hash(wasm);
     let mut h = std::hash::DefaultHasher::new();
     engine().precompile_compatibility_hash().hash(&mut h);
     format!("{module}-{:016x}.cwasm", h.finish())
+}
+
+/// The module's SHA-256, in hexadecimal.
+fn wasm_hash(wasm: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(wasm)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// This user's cache directory for libpandoc.wasm compiled, made if missing
@@ -1278,6 +1348,37 @@ mod tests {
                 .into_iter()
                 .any(|n| n.to_string_lossy().ends_with(&mine))
         );
+    }
+
+    /// A module compiled ahead, in a directory named to libpandoc: mapped
+    /// when its name is the module's hash and wasmtime takes it; not when
+    /// it is missing, damaged, or of another module.
+    #[test]
+    fn a_module_compiled_ahead_is_mapped_from_its_directory() {
+        let t = TempDir::new().unwrap();
+        // (module (func (export "f")))
+        let wasm: &[u8] =
+            b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x07\x05\x01\x01f\0\0\x0a\x04\x01\x02\0\x0b";
+        // (module (func (export "g")))
+        let other: &[u8] =
+            b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x07\x05\x01\x01g\0\0\x0a\x04\x01\x02\0\x0b";
+        assert!(shipped(&t.0, wasm, false).is_none(), "nothing there");
+        let file = t.0.join(format!("{}.cwasm", wasm_hash(wasm)));
+        std::fs::write(&file, engine().precompile_module(wasm).unwrap()).unwrap();
+        let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let m = shipped(&t.0, wasm, false).expect("mapped");
+        assert!(m.get_export("f").is_some());
+        drop(m);
+        // never written or marked used
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            before
+        );
+        // another module's file is not this one's
+        assert!(shipped(&t.0, other, false).is_none());
+        // damaged: refused, not an error
+        std::fs::write(&file, b"not a compiled module").unwrap();
+        assert!(shipped(&t.0, wasm, false).is_none());
     }
 
     #[test]

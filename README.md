@@ -540,7 +540,16 @@ With 4 GB of RAM and swap the first run took 74 s; without swap, under
 8 GB, it is killed. A process that compiled keeps most of that memory
 until it ends (the allocator's): an application compiles it ahead in a
 process of its own, `libpandoc::prepare_sandbox()`, which
-`libpandoc::sandbox_prepared()` says is needed.
+`libpandoc::sandbox_prepared()` says is needed. Or it ships the module
+compiled: `$LIBPANDOC_COMPILED_DIR` names a directory looked in first,
+for `<SHA-256 of libpandoc.wasm>.cwasm` (what wasmtime's
+`precompile_module` makes, by the same libpandoc as the program's: a
+compiled file of the cache, renamed, is one); it is mapped read-only and
+never written or removed, and what is in it is trusted as the program's
+own code is (put it where the program is, as in a signed application's
+bundle). Missing, or refused by wasmtime (another version, other
+settings, a processor without a feature it was compiled for), it is said
+on standard error and the module is compiled into the cache as above.
 
 **For real isolation**, run the conversion where only the directory
 exists, a container at least, a virtual machine better:
