@@ -610,20 +610,33 @@ const COMPILE_THREADS: usize = 8;
 /// libpandoc.wasm compiled, as wasmtime serialises it (never through
 /// wasmtime's own cache: the file `module` writes is the only copy kept),
 /// on at most [`COMPILE_THREADS`] threads.
+///
+/// The pool is waited for from a thread of its own, which the caller joins.
+/// A caller that is a rayon worker (an application converting pages in
+/// parallel) would otherwise, waiting in `install`, run other jobs of its
+/// own pool meanwhile; one converting in the sandbox waits on the module
+/// this very thread is loading, for ever. Nor is rayon's global pool used
+/// when this one cannot be built: its workers may all be such conversions,
+/// waiting.
 fn compile(wasm: &[u8], path: &Path) -> Result<Vec<u8>, String> {
     let n = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(COMPILE_THREADS);
-    let run = || engine().precompile_module(wasm);
-    let made = match rayon::ThreadPoolBuilder::new()
+    let no_threads =
+        |e: &dyn std::fmt::Display| format!("{}: no threads to compile it on: {e}", path.display());
+    let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(n)
         .thread_name(|i| format!("libpandoc-compile-{i}"))
         .build()
-    {
-        // (wasmtime's parallel compilation runs in the pool it is called in)
-        Ok(pool) => pool.install(run),
-        Err(_) => run(),
-    };
+        .map_err(|e| no_threads(&e))?;
+    // (wasmtime's parallel compilation runs in the pool it is called in)
+    let made = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("libpandoc-compile".into())
+            .spawn_scoped(s, || pool.install(|| engine().precompile_module(wasm)))
+            .map(|t| t.join().unwrap_or_else(|p| panic::resume_unwind(p)))
+    })
+    .map_err(|e| no_threads(&e))?;
     made.map_err(|e| format!("{}: not libpandoc.wasm: {e}", path.display()))
 }
 
@@ -1432,6 +1445,36 @@ mod tests {
         assert_eq!(ours, theirs);
         let m = in_memory(ours).unwrap();
         assert!(m.get_export("g").is_some());
+    }
+
+    /// Compiled from a rayon worker whose pool has another conversion
+    /// queued, one that waits on the module being loaded (as `instance_pre`
+    /// waits, from an application converting pages in parallel): the worker
+    /// waits for the compilation without running it, which would wait on
+    /// the worker itself for ever (`para` building an untrusted site, its
+    /// pages in parallel on 3 or 4 processors, hung so).
+    #[test]
+    fn compiled_from_a_worker_with_a_conversion_queued() {
+        let (done, said) = mpsc::channel();
+        std::thread::spawn(move || {
+            let loaded = OnceLock::new();
+            let load = || {
+                loaded
+                    .get_or_init(|| compile(&tiny(b'w'), Path::new("w.wasm")).unwrap())
+                    .len()
+            };
+            // one worker: the second job waits in its queue while the first
+            // compiles
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap();
+            let _ = done.send(pool.install(|| rayon::join(load, load)));
+        });
+        let (a, b) = said
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the worker ran the queued conversion, which waits on it: deadlocked");
+        assert_eq!(a, b);
     }
 
     #[test]
