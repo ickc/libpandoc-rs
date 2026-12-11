@@ -1398,6 +1398,9 @@ mod tests {
         std::fs::write(&file, b"not a compiled module").unwrap();
         let m = module(&wasm).unwrap();
         assert!(m.get_export("f").is_some());
+        // unmapped before the file is removed below (Windows removes no
+        // file that is mapped)
+        drop(m);
         // written again whole: it loads
         // SAFETY: written just now by `module`, from `serialize`.
         let again = unsafe { Module::deserialize_file(engine(), &file) };
