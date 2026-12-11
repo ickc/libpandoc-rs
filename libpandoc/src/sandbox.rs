@@ -44,9 +44,12 @@
 //! the time limit does.
 //!
 //! The module: `$LIBPANDOC_WASM`, else the one libpandoc-sys found or
-//! downloaded at build time. Compiled once (seconds to minutes), into
-//! wasmtime's cache and a file of this user's cache that each process maps
-//! (`module`).
+//! downloaded at build time. Compiled once (seconds to a minute, and about
+//! 7 GB of memory meanwhile), into a file of this user's cache that each
+//! process maps (`module`); one process compiles it at a time, others wait
+//! and map what it wrote. [`crate::prepare_sandbox`] does it ahead of the
+//! first conversion (in a process of its own, so that the memory goes with
+//! it), [`crate::sandbox_prepared`] says whether it is needed.
 
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
@@ -443,23 +446,25 @@ fn run_hook(
 // ---------------------------------------------------------------------------
 // The module
 
+static INSTANCE_PRE: OnceLock<Result<InstancePre<Host>, String>> = OnceLock::new();
+
 /// The module, loaded once per process (`module`).
 fn instance_pre() -> Result<&'static InstancePre<Host>> {
-    static PRE: OnceLock<Result<InstancePre<Host>, String>> = OnceLock::new();
-    PRE.get_or_init(|| {
-        let path = wasm_path()?;
-        let module = module(&path)?;
-        let mut linker: Linker<Host> = Linker::new(engine());
-        p1::add_to_linker_sync(&mut linker, |h| &mut h.wasi).map_err(|e| e.to_string())?;
-        linker
-            .func_wrap("libpandoc", "filter", filter_import)
-            .map_err(|e| e.to_string())?;
-        linker
-            .instantiate_pre(&module)
-            .map_err(|e| format!("{}: {e}", path.display()))
-    })
-    .as_ref()
-    .map_err(|e| Error::new("PandocAppError", e.clone()))
+    INSTANCE_PRE
+        .get_or_init(|| {
+            let path = wasm_path()?;
+            let module = module(&path)?;
+            let mut linker: Linker<Host> = Linker::new(engine());
+            p1::add_to_linker_sync(&mut linker, |h| &mut h.wasi).map_err(|e| e.to_string())?;
+            linker
+                .func_wrap("libpandoc", "filter", filter_import)
+                .map_err(|e| e.to_string())?;
+            linker
+                .instantiate_pre(&module)
+                .map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .as_ref()
+        .map_err(|e| Error::new("PandocAppError", e.clone()))
 }
 
 /// libpandoc.wasm: `$LIBPANDOC_WASM`, else the one libpandoc-sys found.
@@ -480,33 +485,121 @@ fn wasm_path() -> Result<PathBuf, String> {
 /// a file in this user's cache, `libpandoc/compiled/<module's hash>-<engine's>.cwasm`,
 /// written by this function: only the pages pandoc runs are read into
 /// memory, they are shared by every process using it, and loading takes tens
-/// of milliseconds. Without that file, the module is compiled as before
-/// (from wasmtime's cache: its 65 MB, decompressed whole into memory, then
-/// copied) and the file written for the next process; without a cache
-/// directory, or if writing fails, nothing is written.
+/// of milliseconds. Without that file, the module is compiled ([`compile`]),
+/// by one process at a time: the file's lock (`.lock` beside it) is taken
+/// first, and a process that waited for it maps what the other wrote. The
+/// file is written whole, then mapped. Without a cache directory, or if
+/// writing fails, the module is compiled into memory alone, as each process
+/// then does.
 fn module(path: &Path) -> Result<Module, String> {
     let wasm = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let compiled = cache_dir().map(|d| d.join(compiled_name(&wasm)));
-    if let Some(file) = compiled.as_deref().filter(|f| f.is_file()) {
-        // SAFETY: the file is one this function wrote (below: `serialize`,
-        // written whole under another name, then renamed into place, never
-        // changed after), in a directory of this user's own that only they
-        // can write, as wasmtime's own cache trusts its files; anyone who
-        // can change it can run code as this user already. wasmtime checks
-        // that it was made by this version with this engine's settings, and
-        // refuses it otherwise (then it is made again).
-        if let Ok(m) = unsafe { Module::deserialize_file(engine(), file) } {
-            prune(file);
-            return Ok(m);
-        }
+    let Some(file) = cache_dir().map(|d| d.join(compiled_name(&wasm))) else {
+        return in_memory(compile(&wasm, path)?);
+    };
+    if let Some(m) = mapped(&file) {
+        return Ok(m);
     }
-    let module = Module::new(engine(), &wasm)
-        .map_err(|e| format!("{}: not libpandoc.wasm: {e}", path.display()))?;
-    if let (Some(file), Ok(bytes)) = (compiled, module.serialize()) {
-        let _ = write_whole(&file, &bytes);
-        prune(&file);
+    // (none to be had, as on a file system without locks: compiled all the
+    // same, possibly by two processes at once)
+    let _lock = lock(&file);
+    if let Some(m) = mapped(&file) {
+        return Ok(m);
     }
-    Ok(module)
+    let bytes = compile(&wasm, path)?;
+    if write_whole(&file, &bytes).is_ok()
+        && let Some(m) = mapped(&file)
+    {
+        return Ok(m);
+    }
+    in_memory(bytes)
+}
+
+/// The compiled file mapped, if it is there and wasmtime takes it (made by
+/// this version, with this engine's settings); marked used.
+fn mapped(file: &Path) -> Option<Module> {
+    if !file.is_file() {
+        return None;
+    }
+    // SAFETY: the file is one `module` wrote (from `precompile_module`,
+    // written whole under another name, then renamed into place, never
+    // changed after), in a directory of this user's own that only they can
+    // write, as wasmtime's own cache trusts its files; anyone who can
+    // change it can run code as this user already. wasmtime checks that it
+    // was made by this version with this engine's settings, and refuses it
+    // otherwise (then it is made again).
+    let m = unsafe { Module::deserialize_file(engine(), file) }.ok()?;
+    prune(file);
+    Some(m)
+}
+
+/// The module from what [`compile`] gave, copied into memory of its own.
+fn in_memory(bytes: Vec<u8>) -> Result<Module, String> {
+    // SAFETY: made just now by `precompile_module`, with this engine.
+    unsafe { Module::deserialize(engine(), &bytes) }.map_err(|e| e.to_string())
+}
+
+/// How many threads compile libpandoc.wasm, at most. Measured (wasmtime
+/// 50, 650,000 functions, a 16-core, 32-thread machine): 8 threads 11 to
+/// 14 s, 16 threads 10 to 16 s, 32 threads (wasmtime's default there) 18
+/// to 22 s and six times the processor time; 4 threads 18 s, 1 thread 55
+/// s. The memory is the same whatever the number (about 7 GB: wasmtime
+/// holds every function compiled until it links them), and so are the
+/// bytes made.
+const COMPILE_THREADS: usize = 8;
+
+/// libpandoc.wasm compiled, as wasmtime serialises it (never through
+/// wasmtime's own cache: the file `module` writes is the only copy kept),
+/// on at most [`COMPILE_THREADS`] threads.
+fn compile(wasm: &[u8], path: &Path) -> Result<Vec<u8>, String> {
+    let n = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(COMPILE_THREADS);
+    let run = || engine().precompile_module(wasm);
+    let made = match rayon::ThreadPoolBuilder::new()
+        .num_threads(n)
+        .thread_name(|i| format!("libpandoc-compile-{i}"))
+        .build()
+    {
+        // (wasmtime's parallel compilation runs in the pool it is called in)
+        Ok(pool) => pool.install(run),
+        Err(_) => run(),
+    };
+    made.map_err(|e| format!("{}: not libpandoc.wasm: {e}", path.display()))
+}
+
+/// The lock of the compiled file `file` (`.lock` beside it), taken: waits
+/// while another process holds it. None if it cannot be had.
+fn lock(file: &Path) -> Option<std::fs::File> {
+    let f = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(file.with_extension("lock"))
+        .ok()?;
+    f.lock().ok()?;
+    // (used now: `prune` leaves it)
+    let _ = f.set_modified(std::time::SystemTime::now());
+    Some(f)
+}
+
+/// Whether libpandoc.wasm is compiled for this process already, or its
+/// compiled file is there to map (the first conversion in a sandbox then
+/// takes tens of milliseconds, not a compilation's seconds and memory).
+pub(crate) fn prepared() -> bool {
+    if INSTANCE_PRE.get().is_some_and(Result::is_ok) {
+        return true;
+    }
+    let Ok(path) = wasm_path() else { return false };
+    let Ok(wasm) = std::fs::read(&path) else {
+        return false;
+    };
+    cache_dir().is_some_and(|d| d.join(compiled_name(&wasm)).is_file())
+}
+
+/// libpandoc.wasm loaded for this process: compiled and its file written
+/// if it was not (waiting for another process compiling it), else mapped.
+pub(crate) fn prepare() -> Result<()> {
+    instance_pre().map(|_| ())
 }
 
 /// The compiled file's name: the module's SHA-256 and the engine's
@@ -1210,7 +1303,64 @@ mod tests {
         let loaded = again.is_ok_and(|m| m.get_export("f").is_some());
         // (unmapped by now: Windows removes no file that is mapped)
         std::fs::remove_file(&file).unwrap();
+        let _ = std::fs::remove_file(file.with_extension("lock"));
         assert!(loaded);
+    }
+
+    /// `(module (func (export "NAME")))`, NAME one letter: a module of a
+    /// test's own, so that tests running at once use different files.
+    fn tiny(name: u8) -> Vec<u8> {
+        let mut m = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x07\x05\x01\x01f\0\0\x0a\x04\x01\x02\0\x0b".to_vec();
+        let at = m.iter().position(|&b| b == b'f').unwrap();
+        m[at] = name;
+        m
+    }
+
+    #[test]
+    fn compiled_the_same_as_wasmtime_compiles_it() {
+        // on this crate's bounded pool, not through wasmtime's cache: the
+        // same bytes as `Module::new` (wasmtime's own pool, its cache)
+        // makes and serialises; libpandoc.wasm's file too, measured (the
+        // same SHA-256 at 8 threads, at 32, and by `Module::new`)
+        let wasm = tiny(b'g');
+        let ours = compile(&wasm, Path::new("g.wasm")).unwrap();
+        let theirs = Module::new(engine(), &wasm).unwrap().serialize().unwrap();
+        assert_eq!(ours, theirs);
+        let m = in_memory(ours).unwrap();
+        assert!(m.get_export("g").is_some());
+    }
+
+    #[test]
+    fn one_process_compiles_the_others_wait() {
+        let Some(dir) = cache_dir() else { return };
+        let t = TempDir::new().unwrap();
+        let wasm = t.0.join("tiny.wasm");
+        std::fs::write(&wasm, tiny(b'h')).unwrap();
+        let file = dir.join(compiled_name(&tiny(b'h')));
+        let _ = std::fs::remove_file(&file);
+        // another "process" compiling: its lock held (a lock of its own
+        // file description, as another process's is)
+        let held = lock(&file).unwrap();
+        let waiter = {
+            let wasm = wasm.clone();
+            std::thread::spawn(move || module(&wasm).map(|m| m.get_export("h").is_some()))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiter.is_finished(), "it did not wait for the lock");
+        write_whole(&file, &compile(&tiny(b'h'), &wasm).unwrap()).unwrap();
+        #[cfg(unix)]
+        let written = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&file).unwrap());
+        drop(held);
+        assert!(waiter.join().unwrap().unwrap());
+        // mapped what the other wrote: not compiled and written again
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&file).unwrap()),
+            written
+        );
+        // (unmapped by now: Windows removes no file that is mapped)
+        std::fs::remove_file(&file).unwrap();
+        let _ = std::fs::remove_file(file.with_extension("lock"));
     }
 
     #[test]

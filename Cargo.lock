@@ -859,6 +859,7 @@ dependencies = [
  "libpandoc-example-filters",
  "libpandoc-sys",
  "panir",
+ "rayon",
  "serde_json",
  "sha2 0.11.1",
  "wasmtime",

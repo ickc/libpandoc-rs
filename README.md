@@ -526,12 +526,21 @@ after). The compiled module, about 430 MB, is kept in
 unused for 14 days is removed) and mapped by each process: 30 ms to
 load, and only the pages pandoc runs take memory (before, wasmtime's
 cache was decompressed into memory and copied: 0.25 s and 0.96 GB). The
-first run compiles the 60 MB module, once, then
-wasmtime caches it (65 MB): 20 s, and **about 8 GB of memory**, RAM and
-swap together. No setting of wasmtime's lowers that (compiling on one
-thread, unoptimised, without address maps or unwind info: 7.5 to 8 GB
-each; its baseline compiler can't compile the module). With 4 GB of RAM
-and swap the first run took 74 s; without swap, under 8 GB, it is killed.
+first run compiles the 60 MB module, once for the user (one process at a
+time: another waits for it, then maps what it wrote), on at most 8
+threads: 12 to 14 s on a 16-core desktop (32 threads, wasmtime's default
+there, took 18 to 22 s and six times the processor time; 4 threads 18
+s, 1 thread 55 s), and **about 7 GB of memory**, RAM and swap together,
+whatever the number of threads. That memory is wasmtime's own: it holds
+every one of the module's 650,000 functions compiled until it links
+them (about 10 KB each), and no setting lowers it (one thread,
+unoptimised, a single-pass register allocator, without address maps:
+7.3 to 7.6 GB each; its baseline compiler can't compile the module).
+With 4 GB of RAM and swap the first run took 74 s; without swap, under
+8 GB, it is killed. A process that compiled keeps most of that memory
+until it ends (the allocator's): an application compiles it ahead in a
+process of its own, `libpandoc::prepare_sandbox()`, which
+`libpandoc::sandbox_prepared()` says is needed.
 
 **For real isolation**, run the conversion where only the directory
 exists, a container at least, a virtual machine better:

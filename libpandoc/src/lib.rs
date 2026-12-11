@@ -1305,6 +1305,29 @@ pub fn main<S: AsRef<str>>(args: &[S], filters: Option<Vec<Filter<'_>>>) -> Resu
     }))
 }
 
+/// Whether a directory sandbox would start at once: libpandoc.wasm is
+/// loaded in this process, or its compiled file is in this user's cache to
+/// map (tens of milliseconds). `false`: the first conversion in a sandbox
+/// compiles it, once for this user (seconds to a minute, about 7 GB of
+/// memory meanwhile), unless [`prepare_sandbox`] does first. Reads and
+/// hashes the module (60 MB): tens of milliseconds.
+#[cfg(all(feature = "wasm", not(target_family = "wasm")))]
+pub fn sandbox_prepared() -> bool {
+    sandbox::prepared()
+}
+
+/// Loads libpandoc.wasm for the directory sandbox: compiled and its file
+/// written to this user's cache if it was not (waiting first if another
+/// process is compiling it, then mapping what that one wrote), else mapped.
+/// Run in a process of its own ahead of the first conversion (an
+/// application's at its first need, a `--prepare` of a program's), the
+/// compilation's memory goes when that process ends: a process that
+/// compiled keeps most of it (the allocator's) until it ends.
+#[cfg(all(feature = "wasm", not(target_family = "wasm")))]
+pub fn prepare_sandbox() -> Result<()> {
+    sandbox::prepare()
+}
+
 /// What pandoc makes of command-line arguments (without the program's
 /// name): `{"filters": [...]}`, `{"informational": ...}` or
 /// `{"subcommand": ...}`.
