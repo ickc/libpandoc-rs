@@ -1207,8 +1207,10 @@ mod tests {
         // written again whole: it loads
         // SAFETY: written just now by `module`, from `serialize`.
         let again = unsafe { Module::deserialize_file(engine(), &file) };
+        let loaded = again.is_ok_and(|m| m.get_export("f").is_some());
+        // (unmapped by now: Windows removes no file that is mapped)
         std::fs::remove_file(&file).unwrap();
-        assert!(again.unwrap().get_export("f").is_some());
+        assert!(loaded);
     }
 
     #[test]
