@@ -17,8 +17,8 @@ authors = ["Kolen Cheung <christian.kolen@gmail.com>"]
 [workspace.dependencies]
 libpandoc-sys = { path = "libpandoc-sys", version = "0.1.0" }
 libpandoc = { path = "libpandoc", version = "0.1.0" }
-# panir 0.2.0, its main (ickc/panir#22, merged)
-panir = { git = "https://github.com/ickc/panir", rev = "e79c69b37cd4e7cd4eb49b0c0459d628b2f5f4a5" }
+# panir, its main (ickc/panir#24, merged: pandoc-types 1.24)
+panir = { git = "https://github.com/ickc/panir", rev = "8a30dfe9658db1e5af369eebed38e513cad24b6c" }
 serde_json = "1"
 
 # every `unsafe` says why it is sound (a `// SAFETY:` comment), and an
