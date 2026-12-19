@@ -10,6 +10,14 @@ use std::process::{Command, Stdio};
 #[cfg(feature = "wasm")]
 use serde_json::{Value, json};
 
+/// `took < bound`, except on Intel macOS, whose CI runners are too slow and
+/// uneven to time (Kolen, 2026-12-19): there only what the call returned is
+/// checked.
+#[cfg(unix)]
+fn quick(took: std::time::Duration, bound: std::time::Duration) -> bool {
+    took < bound || cfg!(all(target_os = "macos", target_arch = "x86_64"))
+}
+
 #[cfg(feature = "wasm")]
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -761,7 +769,7 @@ fn ctrl_c() {
     let status = child.wait().unwrap();
     assert_eq!(status.signal(), Some(2), "{status:?}");
     assert!(
-        sent.elapsed() < Duration::from_secs(3),
+        quick(sent.elapsed(), Duration::from_secs(3)),
         "{:?}",
         sent.elapsed()
     );

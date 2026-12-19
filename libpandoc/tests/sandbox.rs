@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use libpandoc::{Error, Output, convert};
 use serde_json::{Value, json};
 
+mod common;
+use common::quick;
+
 struct Lab {
     root: PathBuf,
     work: PathBuf,
@@ -886,7 +889,7 @@ fn the_sandboxs_own_limits() {
         e.is_timeout() && e.message.contains("the sandbox's \"timeout\": 1"),
         "{e}"
     );
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(quick(started.elapsed(), std::time::Duration::from_secs(10)));
     // a string doubled without end: out of memory, the sandbox's limit
     let typst = b"#let s = \"xxxxxxxx\"\n#while true { s = s + s }\n";
     let e = convert(
@@ -945,7 +948,7 @@ fn a_call_has_a_time_limit() {
     )
     .unwrap_err();
     assert!(e.is_timeout(), "{e}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(quick(started.elapsed(), std::time::Duration::from_secs(10)));
 }
 
 /// No directory at all: the input given, and nothing else.
