@@ -10,6 +10,9 @@ use libpandoc::convert_with;
 use libpandoc::wasm::WasmFilter;
 use serde_json::{Value, json};
 
+mod common;
+use common::quick;
+
 /// The example filters' directory of .wasm files, built once.
 fn filters() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -266,7 +269,7 @@ fn a_filter_is_stopped_at_its_time_limit() {
     .unwrap_err();
     assert_eq!(e.kind, "PandocFilterError");
     assert!(e.message.contains("its time limit"), "{}", e.message);
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(quick(started.elapsed(), Duration::from_secs(10)));
     // and one that finishes in time is unaffected
     let f = wasm("upper").timeout(Some(Duration::from_secs(60)));
     let out = convert_with(
@@ -305,7 +308,7 @@ fn a_filters_time_limit_covers_its_calls_to_pandoc() {
             let e = r.unwrap_err();
             assert_eq!(e.kind, "PandocFilterError");
             assert!(e.message.contains("its time limit"), "{}", e.message);
-            assert!(took < Duration::from_secs(4), "{i}: {took:?}");
+            assert!(quick(took, Duration::from_secs(4)), "{i}: {took:?}");
         } else {
             let doc: Value = serde_json::from_slice(&r.unwrap().bytes).unwrap();
             let answer = doc["blocks"][0]["c"][1].as_str().unwrap();

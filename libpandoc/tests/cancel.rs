@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 use libpandoc::{CancelToken, Error, Filter, Output};
 use serde_json::{Value, json};
 
+mod common;
+use common::quick;
+
 const LIMIT: u64 = 60;
 
 fn slow() -> String {
@@ -81,7 +84,7 @@ fn cancelled_before() {
         )
     });
     cancelled(r);
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert!(quick(took, Duration::from_secs(1)), "{took:?}");
     cancelled(libpandoc::read_many(
         &["a", "b"],
         &with_token(json!({}), &t),
@@ -134,7 +137,7 @@ fn cancelled_during() {
         let (r, took) = timed(|| call(&t));
         canceller.join().unwrap();
         cancelled(r);
-        assert!(took < Duration::from_secs(3), "{name}: {took:?}");
+        assert!(quick(took, Duration::from_secs(3)), "{name}: {took:?}");
     }
     // the library goes on
     let out = libpandoc::convert(&json!({"to": "html"}), Some(b"*x*")).unwrap();
@@ -296,7 +299,7 @@ fn untrusted_options_take_the_hosts_token() {
     let (r, took) = timed(|| libpandoc::convert(&o, Some(slow.as_bytes())));
     canceller.join().unwrap();
     cancelled(r);
-    assert!(took < Duration::from_secs(LIMIT / 2), "{took:?}");
+    assert!(quick(took, Duration::from_secs(LIMIT / 2)), "{took:?}");
     // cancelled before: at once
     let o = libpandoc::untrusted(json!({"to": "html", "timeout": LIMIT}), Some(&t)).unwrap();
     cancelled(libpandoc::convert(&o, Some(b"x")));
@@ -353,7 +356,7 @@ fn the_directory_sandbox() {
         let (r, took) = timed(|| libpandoc::convert(&o, Some(input)));
         canceller.join().unwrap();
         cancelled(r);
-        assert!(took < Duration::from_secs(3), "{took:?}");
+        assert!(quick(took, Duration::from_secs(3)), "{took:?}");
     }
     let t = CancelToken::new().unwrap();
     t.cancel();
@@ -373,7 +376,7 @@ fn the_directory_sandbox() {
     let (r, took) = timed(|| libpandoc::convert(&o, Some(slow.as_bytes())));
     canceller.join().unwrap();
     cancelled(r);
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(quick(took, Duration::from_secs(3)), "{took:?}");
     let o = json!({"to": "html", "sandbox": sandbox, "untrusted": {"cancel-token": 0}});
     let e = libpandoc::convert(&o, Some(b"x")).unwrap_err();
     assert!(
@@ -420,7 +423,7 @@ fn ctrl_c_ends_the_program() {
         let status = child.wait().unwrap();
         assert_eq!(status.signal(), Some(2), "{status:?}");
         assert!(
-            sent.elapsed() < Duration::from_secs(3),
+            quick(sent.elapsed(), Duration::from_secs(3)),
             "{:?}",
             sent.elapsed()
         );
