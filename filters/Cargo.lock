@@ -3,6 +3,30 @@
 version = 4
 
 [[package]]
+name = "equivalent"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+
+[[package]]
+name = "hashbrown"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+
+[[package]]
+name = "indexmap"
+version = "2.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
+dependencies = [
+ "equivalent",
+ "hashbrown",
+ "serde",
+ "serde_core",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -42,8 +66,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "panir"
 version = "0.2.0"
-source = "git+https://github.com/ickc/panir?rev=e79c69b37cd4e7cd4eb49b0c0459d628b2f5f4a5#e79c69b37cd4e7cd4eb49b0c0459d628b2f5f4a5"
+source = "git+https://github.com/ickc/panir?rev=8a30dfe9658db1e5af369eebed38e513cad24b6c#8a30dfe9658db1e5af369eebed38e513cad24b6c"
 dependencies = [
+ "indexmap",
  "serde",
  "serde_json",
 ]

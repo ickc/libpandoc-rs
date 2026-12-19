@@ -453,7 +453,7 @@ pub fn pandoc_version() -> Result<String> {
         .to_owned())
 }
 
-/// The pandoc-types API version of its AST, e.g. `[1, 23, 1]`.
+/// The pandoc-types API version of its AST, e.g. `[1, 24]`.
 pub fn pandoc_api_version() -> Result<Vec<u64>> {
     let v = query("api-version", Value::Null)?;
     Ok(v.as_array()
