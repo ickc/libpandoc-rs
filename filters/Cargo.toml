@@ -14,7 +14,7 @@ publish = false
 
 [dependencies]
 libpandoc = { path = "../libpandoc" }
-panir = { git = "https://github.com/ickc/panir", rev = "8a30dfe9658db1e5af369eebed38e513cad24b6c" }
+panir = { git = "https://github.com/ickc/panir", rev = "bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb" }
 serde_json = "1"
 
 [profile.release]

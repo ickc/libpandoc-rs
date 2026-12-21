@@ -205,10 +205,11 @@ fn the_authors_own_options_win() {
 /// plain pandoc).
 #[test]
 fn the_rule() {
-    let c = |sandbox, options| Conversion {
-        sandbox,
-        options,
-        ..Conversion::default()
+    let c = |sandbox, options| {
+        let mut c = Conversion::default();
+        c.sandbox = sandbox;
+        c.options = options;
+        c
     };
     for (conversion, confined) in [
         (c(None, None), true),
@@ -238,11 +239,9 @@ fn the_rule() {
 
 #[test]
 fn read_options_in_another_format() {
-    let c = Conversion {
-        input_format: Some("commonmark_x".into()),
-        options: Some(json!({"tab-stop": 8, "to": "html"})),
-        ..Conversion::default()
-    };
+    let mut c = Conversion::default();
+    c.input_format = Some("commonmark_x".into());
+    c.options = Some(json!({"tab-stop": 8, "to": "html"}));
     assert_eq!(
         libpandoc::read_options(&c, None),
         json!({"from": "commonmark_x", "tab-stop": 8, "preserve-tabs": true})
@@ -257,11 +256,9 @@ fn read_options_in_another_format() {
 /// pandoc command, which expands tabs first (`"x   y"`).
 #[test]
 fn a_filters_read_keeps_tabs_as_pandoc_read() {
-    let c = Conversion {
-        input_format: Some("markdown".into()),
-        options: Some(json!({})),
-        ..Conversion::default()
-    };
+    let mut c = Conversion::default();
+    c.input_format = Some("markdown".into());
+    c.options = Some(json!({}));
     let code = |d: &Pandoc| match &d.blocks[0] {
         panir::Block::CodeBlock(b) => b.text.to_string(),
         b => panic!("{b:?}"),

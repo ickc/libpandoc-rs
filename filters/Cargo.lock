@@ -66,7 +66,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "panir"
 version = "0.2.0"
-source = "git+https://github.com/ickc/panir?rev=8a30dfe9658db1e5af369eebed38e513cad24b6c#8a30dfe9658db1e5af369eebed38e513cad24b6c"
+source = "git+https://github.com/ickc/panir?rev=bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb#bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb"
 dependencies = [
  "indexmap",
  "serde",
