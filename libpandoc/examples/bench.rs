@@ -91,10 +91,8 @@ fn main() {
     let json = convert(&json!({"from": "markdown", "to": "json"}), Some(&doc))
         .unwrap()
         .bytes;
-    let conversion = libpandoc::Conversion {
-        format: Some("html".into()),
-        ..Default::default()
-    };
+    let mut conversion = libpandoc::Conversion::default();
+    conversion.format = Some("html".into());
     for w in ["upper", "modify", "count"] {
         let wasm = WasmFilter::from_file(wasm_dir.join(format!("{w}.wasm"))).unwrap();
         put(
