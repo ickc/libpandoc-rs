@@ -73,7 +73,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "pandadown"
 version = "0.1.0"
-source = "git+https://github.com/ickc/pandadown?rev=02bb85646ca7b4749c702f6bd6e11657d199ffc4#02bb85646ca7b4749c702f6bd6e11657d199ffc4"
+source = "git+https://github.com/ickc/pandadown?rev=421116fb79021619c08b3a0846bdcc0e120dd8d6#421116fb79021619c08b3a0846bdcc0e120dd8d6"
 dependencies = [
  "panir",
  "saphyr-parser",
