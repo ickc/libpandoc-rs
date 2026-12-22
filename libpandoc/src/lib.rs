@@ -36,9 +36,24 @@
 //! ```
 //!
 //! The library is found at build time by `libpandoc-sys` (`$LIBPANDOC_PREFIX`
-//! or a conda environment), and must be libpandoc 1.17 or a later 1.x:
+//! or a conda environment), and must be libpandoc 1.20 or a later 1.x:
 //! checked once, at the first call, which otherwise fails naming both
 //! versions (and so is libpandoc.wasm, for the directory sandbox).
+//!
+//! Two engines (the `pandadown` feature, on by default): beside pandoc's own
+//! formats, `pfm` and `pandadown:commonmark`, `pandadown:commonmark_x` and
+//! `pandadown:gfm` are read and written by
+//! [pandadown](https://github.com/ickc/pandadown), in Rust, wherever a format
+//! is taken: conversions, the command, [`read_many`], included files.
+//! Everything else is pandoc's: `commonmark_x`, or `pandoc:commonmark_x` to
+//! say so.
+//!
+//! ```
+//! # #[cfg(feature = "pandadown")] {
+//! let doc = libpandoc::read("[a]{.x}\n", "pfm+smart").unwrap();
+//! assert_eq!(libpandoc::write(&doc, "html").unwrap().text(), "<p><span class=\"x\">a</span></p>\n");
+//! # }
+//! ```
 //!
 //! Time: `"timeout": seconds` in the options of [`convert`], [`convert_with`]
 //! and [`read_many`] stops a call that runs longer, with an [`Error`] whose
@@ -76,6 +91,9 @@ pub mod wasm;
 
 #[cfg(all(feature = "wasm", not(target_family = "wasm")))]
 mod sandbox;
+
+#[cfg(all(feature = "pandadown", not(target_family = "wasm")))]
+mod engine;
 
 #[cfg(not(target_family = "wasm"))]
 mod cancel;
@@ -175,13 +193,77 @@ pub(crate) fn compatible(what: &str, found: i32) -> Result<()> {
     ))
 }
 
-/// The library's version, checked once, before the first call into it.
+/// The library's version, checked once, before the first call into it, and
+/// pandadown's formats made known to it.
 #[cfg(not(target_family = "wasm"))]
 fn loaded() -> Result<()> {
     static CHECKED: std::sync::OnceLock<Result<()>> = std::sync::OnceLock::new();
     CHECKED
-        .get_or_init(|| compatible("libpandoc", sys::pandoc_abi_version()))
+        .get_or_init(|| {
+            compatible("libpandoc", sys::pandoc_abi_version())?;
+            #[cfg(feature = "pandadown")]
+            register()?;
+            Ok(())
+        })
         .clone()
+}
+
+/// pandadown's formats, registered with libpandoc.
+#[cfg(all(feature = "pandadown", not(target_family = "wasm")))]
+fn register() -> Result<()> {
+    for name in engine::FORMATS {
+        let c = CString::new(name).expect("no NUL in it");
+        // SAFETY: `c` is NUL-terminated; `format_trampoline` uses no
+        // userdata, keeps no state and may run on any thread.
+        let status = unsafe {
+            sys::pandoc_register_format(c.as_ptr(), Some(format_trampoline), std::ptr::null_mut())
+        };
+        if status != 0 {
+            // (by another copy of this crate in the process, say)
+            return Err(Error::new(
+                "PandocAppError",
+                format!("the format {name} is registered with libpandoc already"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The function of every format of pandadown's.
+///
+/// # Safety
+///
+/// Called by libpandoc, with the arguments `libpandoc.h` describes.
+#[cfg(all(feature = "pandadown", not(target_family = "wasm")))]
+unsafe extern "C" fn format_trampoline(
+    _: *mut c_void,
+    input: *const c_char,
+    input_len: usize,
+    context: *const c_char,
+    context_len: usize,
+    out: *mut sys::pandoc_buffer,
+) -> c_int {
+    // SAFETY: both hold that many bytes for this call (libpandoc.h), and are
+    // not written during it.
+    let (input, context) = unsafe { (bytes(input, input_len), bytes(context, context_len)) };
+    let (status, answer) = format_answer(input, context);
+    // SAFETY: as in `trampoline`.
+    unsafe { sys::pandoc_buffer_set(out, answer.as_ptr().cast(), answer.len()) };
+    status
+}
+
+/// pandadown's answer, or why there is none, with the callback's status. (A
+/// panic, which would be pandadown's fault, fails the conversion only.)
+#[cfg(all(feature = "pandadown", not(target_family = "wasm")))]
+pub(crate) fn format_answer(input: &[u8], context: &[u8]) -> (c_int, Vec<u8>) {
+    match panic::catch_unwind(|| engine::answer(input, context)) {
+        Ok(Ok(answer)) => (0, answer),
+        Ok(Err(e)) => (1, e.to_string().into_bytes()),
+        Err(p) => {
+            let why = format!("pandadown panicked: {}", panic_message(&p));
+            (1, why.into_bytes())
+        }
+    }
 }
 
 /// Calls to libpandoc itself.
@@ -550,20 +632,27 @@ pub fn read_many<S: AsRef<str>>(inputs: &[S], options: &Value) -> Result<ReadMan
     let inputs: Vec<&str> = inputs.iter().map(AsRef::as_ref).collect();
     let req = json!({"options": options, "inputs": inputs}).to_string();
     let out = backend::read_many(&req)?;
-    let docs: Vec<Value> =
+    // (each as its own text: a `Value` would lose the metadata's order)
+    let docs: Vec<Box<serde_json::value::RawValue>> =
         serde_json::from_slice(&out.bytes).map_err(|e| Error::new("Exception", e.to_string()))?;
     let docs = docs
-        .into_iter()
+        .iter()
         .enumerate()
-        .map(|(i, d)| match d.get("error") {
-            Some(e) => Err(Error {
+        .map(|(i, d)| {
+            let d = d.get();
+            // `{"error": {"kind", "message"}}` in an unread input's place
+            if !d.starts_with("{\"error\"") {
+                return parse(d.as_bytes());
+            }
+            let d: Value = serde_json::from_str(d).unwrap_or_default();
+            let e = &d["error"];
+            Err(Error {
                 kind: e["kind"].as_str().unwrap_or("Exception").into(),
                 message: format!(
                     "reading input {i}: {}",
                     e["message"].as_str().unwrap_or_default()
                 ),
-            }),
-            None => parse(d.to_string().as_bytes()),
+            })
         })
         .collect();
     Ok(ReadMany { docs, log: out.log })

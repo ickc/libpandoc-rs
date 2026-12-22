@@ -545,3 +545,13 @@ fn untrusted() {
     assert!(!untrusted.text().contains("SECRET"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Metadata in the text's order, not the alphabet's.
+#[test]
+fn read_many_keeps_the_metadata_in_order() {
+    let text = "---\nz: 1\na: 2\nm: {y: 1, b: 2}\n---\n\nx\n";
+    let many = read_many(&[text], &json!({"from": "markdown"})).unwrap();
+    let many = many.all().unwrap().remove(0);
+    assert_eq!(many, read(text, "markdown").unwrap());
+    assert_eq!(many.meta.keys().collect::<Vec<_>>(), ["z", "a", "m"]);
+}

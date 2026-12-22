@@ -863,6 +863,10 @@ fn func<P: wasmtime::WasmParams, R: wasmtime::WasmResults>(
         .typed(&*c)
 }
 
+/// The `userdata` of pandadown's formats, which is no filter's index.
+#[cfg(feature = "pandadown")]
+const FORMAT: u32 = u32::MAX;
+
 /// What to call: `pandoc_convert_filters` (options), `pandoc_convert_args`
 /// (arguments), or `pandoc_main` (the command: its arguments, the program's
 /// name first, and its filters as `filters_json`).
@@ -911,6 +915,11 @@ fn run(
             })
             .map_err(|e| Error::new("PandocAppError", e.to_string()))?;
         for r in rx {
+            #[cfg(feature = "pandadown")]
+            if r.index == FORMAT {
+                let _ = r.answer.send(crate::format_answer(&r.doc, &r.context));
+                continue;
+            }
             let result = match hooks.get_mut(r.index as usize) {
                 Some(h) => panic::catch_unwind(AssertUnwindSafe(|| {
                     run_hook(h, &r.doc, &r.context, options)
@@ -1123,6 +1132,20 @@ fn call_in(
         }
         Ok([s.as_bytes(), b"\0"].concat())
     };
+    #[cfg(feature = "pandadown")]
+    {
+        // pandadown's formats, the host's too (fn = NULL)
+        let register = f(store, "pandoc_register_format")?;
+        let register = register.typed::<(u32, u32, u32), i32>(&*store)?;
+        for name in crate::engine::FORMATS {
+            let p = put(store, &cstr(name)?)?;
+            if register.call(&mut *store, (p, 0, FORMAT))? != 0 {
+                return Err(wasmtime::Error::msg(format!(
+                    "libpandoc.wasm refused the format {name}"
+                )));
+            }
+        }
+    }
     let argv = |store: &mut Store<Host>, args: &[String]| -> wasmtime::Result<u32> {
         let mut argv = Vec::new();
         for a in args {

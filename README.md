@@ -58,7 +58,7 @@ conversion made by hand, or a JSON filter's under plain pandoc). A filter
 that wants the files read sets `"sandbox": false` in `read_options`'s
 result: its code, its choice.
 
-It needs libpandoc 1.17 or a later 1.x (and so does the directory sandbox
+It needs libpandoc 1.20 or a later 1.x (and so does the directory sandbox
 of libpandoc.wasm): checked at the first call, which with an older library
 fails with an `Error` naming both versions.
 
@@ -117,6 +117,32 @@ match libpandoc::convert(&json!({"to": "html", "cancel-token": token.id()}), Som
     r => println!("{}", r?.text()),
 }
 ```
+
+## Two engines: pfm, and `pandadown:`
+
+[pandadown](https://github.com/ickc/pandadown), a reader and writer of
+Markdown in Rust, is built in (the feature `pandadown`, on by default). Its
+formats are taken wherever pandoc's are: `convert`, `read_many`, `write`,
+pandocrs's `-f` and `-t`, an included file's `format`, what a wasm filter
+asks for, the directory sandbox. pandoc's filters, templates, citeproc and
+other formats work with them.
+
+| you write | engine |
+|---|---|
+| `pfm`, `pfm+mark-smart` | pandadown: pandoc's Markdown on CommonMark's rules, which only it has |
+| `pandadown:commonmark_x`, `pandadown:gfm`, `pandadown:commonmark`, `pandadown:pfm` | pandadown |
+| `commonmark_x`, `markdown`, `html`, ... | pandoc |
+| `pandoc:commonmark_x` | pandoc, said so |
+
+```sh
+pandocrs -f pfm -t docx -o a.docx a.md
+```
+
+- Lua's `pandoc.read` and `pandoc.write` don't know them (pandoc looks those
+  up inside), nor does `--list-input-formats`.
+- pandadown runs in this process, also for a conversion in the directory
+  sandbox: safe Rust that reads no file, but the sandbox's time and memory
+  limits don't count it. Its time grows in proportion to the text.
 
 ## Consecutive filters
 

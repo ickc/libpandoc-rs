@@ -19,7 +19,10 @@ libpandoc-sys = { path = "libpandoc-sys", version = "0.1.0" }
 libpandoc = { path = "libpandoc", version = "0.1.0" }
 # panir, its main (ickc/panir#27: pandoc-types 1.23 and 1.24, Conversion non-exhaustive)
 panir = { git = "https://github.com/ickc/panir", rev = "bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb" }
-serde_json = "1"
+# pandadown, its main (ickc/pandadown#132); on the
+# same panir as here, so that a document is one type
+pandadown = { git = "https://github.com/ickc/pandadown", rev = "02bb85646ca7b4749c702f6bd6e11657d199ffc4" }
+serde_json = { version = "1", features = ["raw_value"] }
 
 # every `unsafe` says why it is sound (a `// SAFETY:` comment), and an
 # unsafe fn's body marks its unsafe operations as any other
