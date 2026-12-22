@@ -364,16 +364,17 @@ pandoc's command runs in libpandoc.wasm, which sees only those directories
   ```
 
   An entry that can't be a variable's name (with `=`, a NUL or white
-  space) fails the conversion before it starts, named up to an `=` (what follows
-  may be a value): `LIBPANDOC_WASM_ENV: not a variable's name: "A B"`, `...
+  space) fails the conversion when the filter runs, named up to an `=` (what
+  follows may be a value): `LIBPANDOC_WASM_ENV: not a variable's name: "A B"`, `...
   "TOKEN=..."`; so does a value that isn't UTF-8 (`LIBPANDOC_WASM_ENV:
   NAME: its value is not UTF-8`). No message ever shows a value. The
   variables pandoc gives filters are the host's: a grant of one of those
   names is not passed. The variable, and the values, are read when the
-  filter is loaded. A program gives a filter its own instead of the
-  variable's: `WasmFilter::pass_env(names)` (this process's values, read
-  then), `::envs([(name, value)])`, `::no_env()` (none); these fail on a
-  name as above, `::envs` on a value with a NUL.
+  filter runs, as every `LIBPANDOC_WASM_*` variable is (and as in Python
+  and Julia). A program gives a filter its own instead of the
+  variable's: `WasmFilter::pass_env(names)` (this process's values when it
+  runs), `::envs([(name, value)])`, `::no_env()` (none); these fail at once
+  on a name as above, `::envs` on a value with a NUL.
 
   A filter can't tell a variable not set from one not given, and the host
   can't see what a filter looks up: nothing says a filter missed one. So a
