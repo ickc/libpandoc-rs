@@ -396,8 +396,8 @@ pandoc's command runs in libpandoc.wasm, which sees only those directories
   NAME: its value is not UTF-8`). No message ever shows a value. The
   variables pandoc gives filters are the host's: a grant of one of those
   names is not passed. The variable, and the values, are read when the
-  filter runs, as every `LIBPANDOC_WASM_*` variable is (and as in Python
-  and Julia). A program gives a filter its own instead of the
+  filter runs, as every `LIBPANDOC_WASM_*` variable is (and as in
+  Python). A program gives a filter its own instead of the
   variable's: `WasmFilter::pass_env(names)` (this process's values when it
   runs), `::envs([(name, value)])`, `::no_env()` (none); these fail at once
   on a name as above, `::envs` on a value with a NUL.

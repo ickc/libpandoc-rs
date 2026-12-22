@@ -58,7 +58,7 @@
 //! own instead ([`WasmFilter::pass_env`] by name, [`WasmFilter::envs`]
 //! with values, [`WasmFilter::no_env`]), whatever the variable says. The
 //! variable and the process's values are read when the filter runs, as the
-//! other `LIBPANDOC_WASM_*` variables are (as in Python and Julia). The host's own
+//! other `LIBPANDOC_WASM_*` variables are (as in Python). The host's own
 //! names are never a grant's: its value, if it sets one, or none.
 //!
 //! A filter can't tell a variable not set from one not given, and the host
