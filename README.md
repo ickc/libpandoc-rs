@@ -299,22 +299,14 @@ cargo install pandocrs    # downloads libpandoc once (~60 MB)
 
 On Windows, add the downloaded `bin` to `PATH` (the build says where).
 
-The download is the `continuous` release, which every push to libpandoc's
-`main` replaces. When the release has a `SHA256SUMS` (from libpandoc 1.12),
-each file downloaded is checked against it, and a file that doesn't match,
-or that it doesn't list, fails the build (a download made while the release
-is being replaced may: build again); without one the build warns that
-nothing was checked. That catches a download corrupted or cut short, not a
-file replaced on purpose: `SHA256SUMS` comes from the same place, and
-anyone who can change the release can change both. The protection against
-that is a SHA-256 pinned here for each file of a tagged release, for when
-libpandoc tags releases (`libpandoc-sys/build.rs` has the table); until
-then, verify a download's provenance yourself (libpandoc's README:
-"Verifying a download") and build with `LIBPANDOC_PREFIX`.
+The download is a fixed release of libpandoc's (`v0.1.0`), and the SHA-256
+of each of its files is pinned here (`libpandoc-sys/build.rs`): a file that
+is not the one meant fails the build. To build with another libpandoc, set
+`LIBPANDOC_PREFIX`.
 
 With the `wasm` feature (on in pandocrs) it also finds libpandoc.wasm, for
 the directory sandbox: `$LIBPANDOC_WASM` if set when building, else the one
-in the download directory (`continuous/libpandoc.wasm`), else, with
+in the download directory (`v0.1.0/libpandoc.wasm`), else, with
 `download`, the release's (~60 MB, once), with its licence notices beside
 it (`libpandoc-wasm-THIRD-PARTY-NOTICES.txt`). Its path is built in;
 `$LIBPANDOC_WASM` at run time overrides it.

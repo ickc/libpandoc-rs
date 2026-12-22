@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # run by hand after libpandoc's `continuous` release changes
   workflow_dispatch:
 
 permissions:
@@ -16,7 +15,8 @@ concurrency:
 
 env:
   LIBPANDOC_REPO: ickc/libpandoc
-  LIBPANDOC_RELEASE: continuous
+  # the one libpandoc-sys/build.rs pins
+  LIBPANDOC_RELEASE: v0.1.0
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -37,7 +37,7 @@ jobs:
           - { subdir: win-64, os: windows-latest }
     steps:
       - uses: actions/checkout@v7
-      - name: libpandoc (continuous release)
+      - name: libpandoc
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,7 +53,7 @@ jobs:
       # libpandoc.wasm (~60 MB) for the directory sandbox's tests, and
       # wasmtime's compilation of it (minutes on a runner), kept between
       # runs until the release's module or Cargo.lock (wasmtime) changes
-      - name: libpandoc.wasm (continuous release), which version
+      - name: libpandoc.wasm, which version
         id: wasm
         shell: bash
         env:
@@ -120,7 +120,7 @@ jobs:
           # libpandoc.wasm too: downloaded beside the library
           LIBPANDOC_PREFIX= LIBPANDOC_WASM= LIBPANDOC_DOWNLOAD_DIR="$dl" \
             cargo install --locked --path pandocrs --root "$RUNNER_TEMP/inst"
-          if [[ $RUNNER_OS == Windows ]]; then export PATH="$(ls -d "$dl"/continuous/*/bin):$PATH"; fi
+          if [[ $RUNNER_OS == Windows ]]; then export PATH="$(ls -d "$dl/$LIBPANDOC_RELEASE"/*/bin):$PATH"; fi
           out=$(echo '*hi*' | "$RUNNER_TEMP/inst/bin/pandocrs" -t html)
           echo "$out"
           [[ $(echo "$out" | tr -d '\r') == '<p><em>hi</em></p>' ]]
@@ -134,7 +134,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: libpandoc (continuous release)
+      - name: libpandoc
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -145,7 +145,7 @@ jobs:
       # libpandoc.wasm (~60 MB) for the directory sandbox's tests, and
       # wasmtime's compilation of it (minutes on a runner), kept between
       # runs until the release's module or Cargo.lock (wasmtime) changes
-      - name: libpandoc.wasm (continuous release), which version
+      - name: libpandoc.wasm, which version
         id: wasm
         shell: bash
         env:
