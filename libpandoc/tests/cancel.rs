@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use libpandoc::{CancelToken, Error, Filter, Output};
+use libpandoc::{CancelToken, Error, Filter};
 use serde_json::{Value, json};
 
 mod common;
@@ -95,21 +95,18 @@ fn cancelled_before() {
 fn cancelled_during() {
     let slow = slow();
     let doc = libpandoc::read("x", "markdown").unwrap();
-    type Call<'a> = Box<dyn Fn(&CancelToken) -> libpandoc::Result<Output> + 'a>;
+    type Call<'a> = Box<dyn Fn(&CancelToken) -> libpandoc::Result<()> + 'a>;
     let calls: Vec<(&str, Call)> = vec![
         (
             "convert",
-            Box::new(|t| libpandoc::convert(&with_token(json!({}), t), Some(slow.as_bytes()))),
+            Box::new(|t| {
+                libpandoc::convert(&with_token(json!({}), t), Some(slow.as_bytes())).map(|_| ())
+            }),
         ),
         (
             "read_many",
             Box::new(|t| {
-                libpandoc::read_many(&[slow.as_str(), "x"], &with_token(json!({}), t)).map(|r| {
-                    Output {
-                        bytes: Vec::new(),
-                        log: r.log,
-                    }
-                })
+                libpandoc::read_many(&[slow.as_str(), "x"], &with_token(json!({}), t)).map(|_| ())
             }),
         ),
         (
@@ -120,6 +117,7 @@ fn cancelled_during() {
                     Some(slow.as_bytes()),
                     vec![Filter::func(|_, _| Ok(()))],
                 )
+                .map(|_| ())
             }),
         ),
         (
@@ -127,7 +125,7 @@ fn cancelled_during() {
             Box::new(|t| {
                 // (cancelled before it starts: it fails at once)
                 t.cancel();
-                libpandoc::write_with(&doc, &with_token(json!({"to": "html"}), t))
+                libpandoc::write_with(&doc, &with_token(json!({"to": "html"}), t)).map(|_| ())
             }),
         ),
     ];
