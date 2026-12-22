@@ -36,9 +36,24 @@
 //! ```
 //!
 //! The library is found at build time by `libpandoc-sys` (`$LIBPANDOC_PREFIX`
-//! or a conda environment), and must be libpandoc 1.17 or a later 1.x:
+//! or a conda environment), and must be libpandoc 1.20 or a later 1.x:
 //! checked once, at the first call, which otherwise fails naming both
 //! versions (and so is libpandoc.wasm, for the directory sandbox).
+//!
+//! Two engines (the `pandadown` feature, on by default): beside pandoc's own
+//! formats, `pfm` and `pandadown:commonmark`, `pandadown:commonmark_x` and
+//! `pandadown:gfm` are read and written by
+//! [pandadown](https://github.com/ickc/pandadown), in Rust, wherever a format
+//! is taken: conversions, the command, [`read_many`], included files.
+//! Everything else is pandoc's: `commonmark_x`, or `pandoc:commonmark_x` to
+//! say so.
+//!
+//! ```
+//! # #[cfg(feature = "pandadown")] {
+//! let doc = libpandoc::read("[a]{.x}\n", "pfm+smart").unwrap();
+//! assert_eq!(libpandoc::write(&doc, "html").unwrap().text(), "<p><span class=\"x\">a</span></p>\n");
+//! # }
+//! ```
 //!
 //! Time: `"timeout": seconds` in the options of [`convert`], [`convert_with`]
 //! and [`read_many`] stops a call that runs longer, with an [`Error`] whose
@@ -76,6 +91,13 @@ pub mod wasm;
 
 #[cfg(all(feature = "wasm", not(target_family = "wasm")))]
 mod sandbox;
+
+#[cfg(all(feature = "pandadown", not(target_family = "wasm")))]
+mod engine;
+
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub mod binding;
 
 #[cfg(not(target_family = "wasm"))]
 mod cancel;
@@ -175,13 +197,77 @@ pub(crate) fn compatible(what: &str, found: i32) -> Result<()> {
     ))
 }
 
-/// The library's version, checked once, before the first call into it.
+/// The library's version, checked once, before the first call into it, and
+/// pandadown's formats made known to it.
 #[cfg(not(target_family = "wasm"))]
 fn loaded() -> Result<()> {
     static CHECKED: std::sync::OnceLock<Result<()>> = std::sync::OnceLock::new();
     CHECKED
-        .get_or_init(|| compatible("libpandoc", sys::pandoc_abi_version()))
+        .get_or_init(|| {
+            compatible("libpandoc", sys::pandoc_abi_version())?;
+            #[cfg(feature = "pandadown")]
+            register()?;
+            Ok(())
+        })
         .clone()
+}
+
+/// pandadown's formats, registered with libpandoc.
+#[cfg(all(feature = "pandadown", not(target_family = "wasm")))]
+fn register() -> Result<()> {
+    for name in engine::FORMATS {
+        let c = CString::new(name).expect("no NUL in it");
+        // SAFETY: `c` is NUL-terminated; `format_trampoline` uses no
+        // userdata, keeps no state and may run on any thread.
+        let status = unsafe {
+            sys::pandoc_register_format(c.as_ptr(), Some(format_trampoline), std::ptr::null_mut())
+        };
+        if status != 0 {
+            // (by another copy of this crate in the process, say)
+            return Err(Error::new(
+                "PandocAppError",
+                format!("the format {name} is registered with libpandoc already"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The function of every format of pandadown's.
+///
+/// # Safety
+///
+/// Called by libpandoc, with the arguments `libpandoc.h` describes.
+#[cfg(all(feature = "pandadown", not(target_family = "wasm")))]
+unsafe extern "C" fn format_trampoline(
+    _: *mut c_void,
+    input: *const c_char,
+    input_len: usize,
+    context: *const c_char,
+    context_len: usize,
+    out: *mut sys::pandoc_buffer,
+) -> c_int {
+    // SAFETY: both hold that many bytes for this call (libpandoc.h), and are
+    // not written during it.
+    let (input, context) = unsafe { (bytes(input, input_len), bytes(context, context_len)) };
+    let (status, answer) = format_answer(input, context);
+    // SAFETY: as in `trampoline`.
+    unsafe { sys::pandoc_buffer_set(out, answer.as_ptr().cast(), answer.len()) };
+    status
+}
+
+/// pandadown's answer, or why there is none, with the callback's status. (A
+/// panic, which would be pandadown's fault, fails the conversion only.)
+#[cfg(all(feature = "pandadown", not(target_family = "wasm")))]
+pub(crate) fn format_answer(input: &[u8], context: &[u8]) -> (c_int, Vec<u8>) {
+    match panic::catch_unwind(|| engine::answer(input, context)) {
+        Ok(Ok(answer)) => (0, answer),
+        Ok(Err(e)) => (1, e.to_string().into_bytes()),
+        Err(p) => {
+            let why = format!("pandadown panicked: {}", panic_message(&p));
+            (1, why.into_bytes())
+        }
+    }
 }
 
 /// Calls to libpandoc itself.
@@ -223,14 +309,52 @@ mod backend {
     }
 }
 
+/// A call's result as libpandoc gives it, the log as its JSON.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+pub(crate) struct Raw {
+    pub(crate) status: i32,
+    pub(crate) output: Vec<u8>,
+    pub(crate) kind: Option<String>,
+    pub(crate) message: Option<String>,
+    pub(crate) log: Vec<u8>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Raw {
+    fn result(self) -> Result<Output> {
+        if self.status != 0 {
+            return Err(Error {
+                kind: self.kind.unwrap_or_else(|| "Exception".into()),
+                message: self.message.unwrap_or_default(),
+            });
+        }
+        Ok(Output {
+            bytes: self.output,
+            log: serde_json::from_slice(&self.log).unwrap_or_default(),
+        })
+    }
+}
+
 /// Take a result from libpandoc and free it.
+///
+/// # Safety
+///
+/// As [`take_raw`].
+#[cfg(not(target_family = "wasm"))]
+unsafe fn take(r: *mut sys::pandoc_result) -> Result<Output> {
+    // SAFETY: the caller's promise.
+    unsafe { take_raw(r) }.result()
+}
+
+/// Take a result from libpandoc, whatever it says, and free it.
 ///
 /// # Safety
 ///
 /// `r` is what a libpandoc call returned (NULL panics), not yet freed, and
 /// not used after.
 #[cfg(not(target_family = "wasm"))]
-unsafe fn take(r: *mut sys::pandoc_result) -> Result<Output> {
+unsafe fn take_raw(r: *mut sys::pandoc_result) -> Raw {
     assert!(!r.is_null(), "libpandoc returned no result");
     // SAFETY: a result from libpandoc, not freed (the caller's promise),
     // until `pandoc_result_free` below.
@@ -238,25 +362,17 @@ unsafe fn take(r: *mut sys::pandoc_result) -> Result<Output> {
     let cstr = |p: *mut c_char| {
         // SAFETY: the result's strings are NUL-terminated or NULL
         // (libpandoc.h), and live until it is freed below.
-        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_bytes())
     };
-    let out = if res.status == 0 {
-        let bytes = if res.output.is_null() {
-            Vec::new()
-        } else {
-            // SAFETY: `output` holds `output_len` bytes (libpandoc.h), until
-            // the result is freed below; copied.
-            unsafe { std::slice::from_raw_parts(res.output.cast::<u8>(), res.output_len) }.to_vec()
-        };
-        let log = cstr(res.log)
-            .and_then(|l| serde_json::from_str(&l).ok())
-            .unwrap_or_default();
-        Ok(Output { bytes, log })
-    } else {
-        Err(Error {
-            kind: cstr(res.error_kind).unwrap_or_else(|| "Exception".into()),
-            message: cstr(res.error_message).unwrap_or_default(),
-        })
+    let text = |p| cstr(p).map(|b| String::from_utf8_lossy(b).into_owned());
+    let out = Raw {
+        status: res.status,
+        // SAFETY: `output` is NULL or holds `output_len` bytes
+        // (libpandoc.h), until the result is freed below; copied.
+        output: unsafe { bytes(res.output, res.output_len) }.to_vec(),
+        kind: text(res.error_kind),
+        message: text(res.error_message),
+        log: cstr(res.log).unwrap_or(b"[]").to_vec(),
     };
     // SAFETY: freed once, and nothing borrowed from it is left (`out` owns
     // copies).
@@ -379,6 +495,15 @@ mod sandbox {
     }
 }
 
+/// Arguments, NUL-terminated.
+#[cfg(not(target_family = "wasm"))]
+fn c_strings<S: AsRef<str>>(args: &[S]) -> Result<Vec<CString>> {
+    let nul = |_| Error::new("Exception", "an argument contains NUL");
+    args.iter()
+        .map(|a| CString::new(a.as_ref()).map_err(nul))
+        .collect()
+}
+
 /// Keep CStrings alive and give their pointers as an argv.
 #[cfg(not(target_family = "wasm"))]
 struct Argv {
@@ -389,13 +514,7 @@ struct Argv {
 #[cfg(not(target_family = "wasm"))]
 impl Argv {
     fn new<S: AsRef<str>>(args: &[S]) -> Result<Argv> {
-        let strings = args
-            .iter()
-            .map(|a| {
-                CString::new(a.as_ref())
-                    .map_err(|_| Error::new("Exception", "an argument contains NUL"))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let strings = c_strings(args)?;
         let ptrs = strings.iter().map(|s| s.as_ptr()).collect();
         Ok(Argv {
             _strings: strings,
@@ -550,20 +669,27 @@ pub fn read_many<S: AsRef<str>>(inputs: &[S], options: &Value) -> Result<ReadMan
     let inputs: Vec<&str> = inputs.iter().map(AsRef::as_ref).collect();
     let req = json!({"options": options, "inputs": inputs}).to_string();
     let out = backend::read_many(&req)?;
-    let docs: Vec<Value> =
+    // (each as its own text: a `Value` would lose the metadata's order)
+    let docs: Vec<Box<serde_json::value::RawValue>> =
         serde_json::from_slice(&out.bytes).map_err(|e| Error::new("Exception", e.to_string()))?;
     let docs = docs
-        .into_iter()
+        .iter()
         .enumerate()
-        .map(|(i, d)| match d.get("error") {
-            Some(e) => Err(Error {
+        .map(|(i, d)| {
+            let d = d.get();
+            // `{"error": {"kind", "message"}}` in an unread input's place
+            if !d.starts_with("{\"error\"") {
+                return parse(d.as_bytes());
+            }
+            let d: Value = serde_json::from_str(d).unwrap_or_default();
+            let e = &d["error"];
+            Err(Error {
                 kind: e["kind"].as_str().unwrap_or("Exception").into(),
                 message: format!(
                     "reading input {i}: {}",
                     e["message"].as_str().unwrap_or_default()
                 ),
-            }),
-            None => parse(d.to_string().as_bytes()),
+            })
         })
         .collect();
     Ok(ReadMany { docs, log: out.log })
@@ -1075,11 +1201,35 @@ pub(crate) fn callbacks(filters: Vec<Filter<'_>>, separate: bool) -> Callbacks<'
 }
 
 #[cfg(not(target_family = "wasm"))]
+/// What a callback of libpandoc's runs: on the document and the context as
+/// JSON text, given the conversion's options.
+pub(crate) trait Hook {
+    fn answer(
+        &mut self,
+        doc: &[u8],
+        context: &[u8],
+        options: Option<&Value>,
+    ) -> Result<Vec<u8>, BoxError>;
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Hook for Callback<'_> {
+    fn answer(
+        &mut self,
+        doc: &[u8],
+        context: &[u8],
+        options: Option<&Value>,
+    ) -> Result<Vec<u8>, BoxError> {
+        self.run(doc, &conversion(context, options.cloned()))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 /// The state of one callback: what it runs, the conversion's options, and
 /// a panic caught in it, raised again after pandoc returns.
-struct Slot<'a, 'b> {
-    f: &'b mut Callback<'a>,
-    options: Option<Value>,
+struct Slot<'b> {
+    f: &'b mut dyn Hook,
+    options: Option<&'b Value>,
     panic: Option<Box<dyn Any + Send>>,
 }
 
@@ -1112,8 +1262,7 @@ unsafe extern "C" fn trampoline(
         )
     };
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
-        let conversion = conversion(context, slot.options.clone());
-        slot.f.run(doc, &conversion)
+        slot.f.answer(doc, context, slot.options)
     }));
     let (status, answer) = match result {
         Ok(Ok(doc)) => (0, doc),
@@ -1171,11 +1320,22 @@ fn with_filters<T>(
     options: Option<Value>,
     call: impl FnOnce(Vec<Value>, &[sys::pandoc_filter]) -> T,
 ) -> T {
-    let mut slots: Vec<Slot> = fns
+    with_hooks(&mut fns, options.as_ref(), |array| call(entries, array))
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// Run `call` with `hooks` as libpandoc's filter array, valid until it
+/// returns; raise a hook's panic.
+fn with_hooks<H: Hook, T>(
+    hooks: &mut [H],
+    options: Option<&Value>,
+    call: impl FnOnce(&[sys::pandoc_filter]) -> T,
+) -> T {
+    let mut slots: Vec<Slot> = hooks
         .iter_mut()
         .map(|f| Slot {
             f,
-            options: options.clone(),
+            options,
             panic: None,
         })
         .collect();
@@ -1186,7 +1346,7 @@ fn with_filters<T>(
             userdata: (s as *mut Slot).cast(),
         })
         .collect();
-    let result = call(entries, &array);
+    let result = call(&array);
     if let Some(p) = slots.iter_mut().find_map(|s| s.panic.take()) {
         panic::resume_unwind(p);
     }

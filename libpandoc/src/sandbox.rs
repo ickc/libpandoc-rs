@@ -51,11 +51,13 @@
 //! first conversion (in a process of its own, so that the memory goes with
 //! it), [`crate::sandbox_prepared`] says whether it is needed.
 
+use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -67,7 +69,7 @@ use crate::wasm::{
     Limits, MAX_MEMORY_VAR, TIMEOUT_VAR, deadline, engine, parse_memory, parse_timeout, seconds,
     ticking,
 };
-use crate::{BoxError, Callback, Callbacks, Error, Output, Result};
+use crate::{Callback, Callbacks, Error, Hook, Output, Raw, Result};
 
 /// The environment variables setting the sandbox for the argument forms.
 pub(crate) const READ_VAR: &str = "LIBPANDOC_SANDBOX";
@@ -95,10 +97,10 @@ fn refused(msg: impl Into<String>) -> Error {
 /// own limits if it gives them (`Some(None)`: none), else the environment's.
 #[derive(Debug, Default)]
 pub(crate) struct Dirs {
-    read: Vec<PathBuf>,
-    write: Vec<PathBuf>,
-    timeout: Option<Option<Duration>>,
-    max_memory: Option<Option<usize>>,
+    pub(crate) read: Vec<PathBuf>,
+    pub(crate) write: Vec<PathBuf>,
+    pub(crate) timeout: Option<Option<Duration>>,
+    pub(crate) max_memory: Option<Option<usize>>,
 }
 
 impl Dirs {
@@ -428,47 +430,61 @@ fn default_data_dir() -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 // Filters run here, on the calling thread
 
-/// Run one of [`crate::convert_with`]'s callbacks, which the module calls
-/// by its index; `options` are the conversion's (none for a command
-/// line's), for the callback's conversion.
-fn run_hook(
-    h: &mut Callback,
-    doc: &[u8],
-    context: &[u8],
-    options: Option<&Value>,
-) -> Result<Vec<u8>, BoxError> {
-    let mut c = crate::conversion(context, options.cloned());
-    // Told that the conversion is sandboxed: the module tells only of
-    // pandoc's own sandbox, and a filter here runs outside it, so that what
-    // it reads through pandoc is read in pandoc's sandbox. A wasm filter
-    // sees its own directories, not the sandbox's: the filter's list and the
-    // document's are different lists.
-    c.sandbox = Some(true);
-    h.run(doc, &c)
+/// The context a callback is given, told that the conversion is sandboxed:
+/// the module tells only of pandoc's own sandbox, and a filter here runs
+/// outside it, so that what it reads through pandoc is read in pandoc's
+/// sandbox. (A wasm filter sees its own directories, not the sandbox's: the
+/// filter's list and the document's are different lists.)
+fn told(context: &[u8]) -> Vec<u8> {
+    let mut c: Value = serde_json::from_slice(context).unwrap_or_default();
+    if !c.is_object() {
+        c = Value::Object(Default::default());
+    }
+    c["sandbox"] = true.into();
+    c.to_string().into_bytes()
 }
 
 // ---------------------------------------------------------------------------
 // The module
 
-static INSTANCE_PRE: OnceLock<Result<InstancePre<Host>, String>> = OnceLock::new();
+/// The modules loaded, by path (one, unless `$LIBPANDOC_WASM` changes), each
+/// for the rest of the process. One that failed to load is tried again.
+static LOADED: Mutex<BTreeMap<PathBuf, &'static InstancePre<Host>>> = Mutex::new(BTreeMap::new());
 
-/// The module, loaded once per process (`module`).
+fn instances() -> MutexGuard<'static, BTreeMap<PathBuf, &'static InstancePre<Host>>> {
+    LOADED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The module, loaded once per process (`module`); a call made meanwhile
+/// waits for it.
 fn instance_pre() -> Result<&'static InstancePre<Host>> {
-    INSTANCE_PRE
-        .get_or_init(|| {
-            let path = wasm_path()?;
-            let module = module(&path)?;
-            let mut linker: Linker<Host> = Linker::new(engine());
-            p1::add_to_linker_sync(&mut linker, |h| &mut h.wasi).map_err(|e| e.to_string())?;
-            linker
-                .func_wrap("libpandoc", "filter", filter_import)
-                .map_err(|e| e.to_string())?;
-            linker
-                .instantiate_pre(&module)
-                .map_err(|e| format!("{}: {e}", path.display()))
-        })
-        .as_ref()
-        .map_err(|e| Error::new("PandocAppError", e.clone()))
+    let load = |path: &Path| -> Result<InstancePre<Host>, String> {
+        let module = module(path)?;
+        let mut linker: Linker<Host> = Linker::new(engine());
+        p1::add_to_linker_sync(&mut linker, |h| &mut h.wasi).map_err(|e| e.to_string())?;
+        linker
+            .func_wrap("libpandoc", "filter", filter_import)
+            .map_err(|e| e.to_string())?;
+        linker
+            .instantiate_pre(&module)
+            .map_err(|e| format!("{}: not libpandoc.wasm: {e}", path.display()))
+    };
+    let failed = |e| Error::new("PandocAppError", e);
+    let path = wasm_path().map_err(failed)?;
+    let mut loaded = instances();
+    if let Some(pre) = loaded.get(&path) {
+        return Ok(pre);
+    }
+    let pre: &'static InstancePre<Host> = Box::leak(Box::new(load(&path).map_err(failed)?));
+    loaded.insert(path, pre);
+    Ok(pre)
+}
+
+/// The module a binding downloaded, used when `$LIBPANDOC_WASM` names none.
+static GIVEN: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(crate) fn give_wasm(path: PathBuf) {
+    *GIVEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(path);
 }
 
 /// libpandoc.wasm: `$LIBPANDOC_WASM`, else the one libpandoc-sys found.
@@ -476,6 +492,7 @@ fn wasm_path() -> Result<PathBuf, String> {
     std::env::var_os(WASM_VAR)
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
+        .or_else(|| GIVEN.lock().unwrap_or_else(PoisonError::into_inner).clone())
         .or(option_env!("LIBPANDOC_WASM_BUILT").map(PathBuf::from))
         .ok_or_else(|| {
             format!(
@@ -659,10 +676,11 @@ fn lock(file: &Path) -> Option<std::fs::File> {
 /// compiled file is there to map (the first conversion in a sandbox then
 /// takes tens of milliseconds, not a compilation's seconds and memory).
 pub(crate) fn prepared() -> bool {
-    if INSTANCE_PRE.get().is_some_and(Result::is_ok) {
+    let Ok(path) = wasm_path() else { return false };
+    // (not waiting for one being loaded: that one isn't prepared)
+    if LOADED.try_lock().is_ok_and(|l| l.contains_key(&path)) {
         return true;
     }
-    let Ok(path) = wasm_path() else { return false };
     let Ok(wasm) = std::fs::read(&path) else {
         return false;
     };
@@ -863,35 +881,28 @@ fn func<P: wasmtime::WasmParams, R: wasmtime::WasmResults>(
         .typed(&*c)
 }
 
+/// The `userdata` of pandadown's formats, which is no filter's index.
+#[cfg(feature = "pandadown")]
+const FORMAT: u32 = u32::MAX;
+
 /// What to call: `pandoc_convert_filters` (options), `pandoc_convert_args`
 /// (arguments), or `pandoc_main` (the command: its arguments, the program's
 /// name first, and its filters as `filters_json`).
 enum Call {
-    Options(String),
-    Args(Vec<String>),
-    Main(Vec<String>, Option<String>),
-}
-
-/// A call's result as the module gives it, the log as its bytes (for
-/// `pandoc_main`, its status only).
-#[derive(Default)]
-struct Raw {
-    status: i32,
-    output: Vec<u8>,
-    kind: Option<String>,
-    message: Option<String>,
-    log: Vec<u8>,
+    Options(Vec<u8>),
+    Args(Vec<CString>),
+    Main(Vec<CString>, Option<Vec<u8>>),
 }
 
 /// Run the call in a fresh instance of the module, on a thread of its own
 /// (the filters run on this one, where they live, given `options`); stopped
 /// from outside when `cancel` (a token's flag) is set.
-fn run(
+fn run<H: Hook>(
     m: &Mounts,
     dirs: &Dirs,
     call: Call,
     input: Option<&[u8]>,
-    hooks: &mut [Callback],
+    hooks: &mut [H],
     options: Option<&Value>,
     cancel: Option<Arc<AtomicBool>>,
 ) -> Result<Raw> {
@@ -911,9 +922,14 @@ fn run(
             })
             .map_err(|e| Error::new("PandocAppError", e.to_string()))?;
         for r in rx {
+            #[cfg(feature = "pandadown")]
+            if r.index == FORMAT {
+                let _ = r.answer.send(crate::format_answer(&r.doc, &r.context));
+                continue;
+            }
             let result = match hooks.get_mut(r.index as usize) {
                 Some(h) => panic::catch_unwind(AssertUnwindSafe(|| {
-                    run_hook(h, &r.doc, &r.context, options)
+                    h.answer(&r.doc, &told(&r.context), options)
                 })),
                 None => Ok(Err("no such filter".into())),
             };
@@ -1117,16 +1133,24 @@ fn call_in(
         mem.write(&mut *store, p as usize, b)?;
         Ok(p)
     };
-    let cstr = |s: &str| -> wasmtime::Result<Vec<u8>> {
-        if s.contains('\0') {
-            return Err(wasmtime::Error::msg("an argument contains NUL"));
+    #[cfg(feature = "pandadown")]
+    {
+        // pandadown's formats, the host's too (fn = NULL)
+        let register = f(store, "pandoc_register_format")?;
+        let register = register.typed::<(u32, u32, u32), i32>(&*store)?;
+        for name in crate::engine::FORMATS {
+            let p = put(store, &[name.as_bytes(), b"\0"].concat())?;
+            if register.call(&mut *store, (p, 0, FORMAT))? != 0 {
+                return Err(wasmtime::Error::msg(format!(
+                    "libpandoc.wasm refused the format {name}"
+                )));
+            }
         }
-        Ok([s.as_bytes(), b"\0"].concat())
-    };
-    let argv = |store: &mut Store<Host>, args: &[String]| -> wasmtime::Result<u32> {
+    }
+    let argv = |store: &mut Store<Host>, args: &[CString]| -> wasmtime::Result<u32> {
         let mut argv = Vec::new();
         for a in args {
-            argv.extend_from_slice(&put(store, &cstr(a)?)?.to_le_bytes());
+            argv.extend_from_slice(&put(store, a.as_bytes_with_nul())?.to_le_bytes());
         }
         put(store, &argv)
     };
@@ -1140,7 +1164,7 @@ fn call_in(
         }
         put(store, &filters)
     };
-    let p = put(store, &cstr(cwd)?)?;
+    let p = put(store, &[cwd.as_bytes(), b"\0"].concat())?;
     f(store, "chdir")?
         .typed::<u32, i32>(&*store)?
         .call(&mut *store, p)?;
@@ -1152,7 +1176,7 @@ fn call_in(
     let r = match call {
         Call::Options(o) => {
             let fp = filters(store)?;
-            let op = put(store, o.as_bytes())?;
+            let op = put(store, &o)?;
             f(store, "pandoc_convert_filters")?
                 .typed::<Six, u32>(&*store)?
                 .call(&mut *store, (op, o.len() as u32, ip, il, fp, nhooks as u32))?
@@ -1166,12 +1190,7 @@ fn call_in(
         Call::Main(args, filters_json) => {
             let ap = argv(store, &args)?;
             let (jp, jl, fp, fl) = match filters_json {
-                Some(j) => (
-                    put(store, j.as_bytes())?,
-                    j.len() as u32,
-                    filters(store)?,
-                    nhooks,
-                ),
+                Some(j) => (put(store, &j)?, j.len() as u32, filters(store)?, nhooks),
                 None => (0, 0, 0, 0),
             };
             let status = f(store, "pandoc_main")?
@@ -1214,21 +1233,71 @@ fn call_in(
 // ---------------------------------------------------------------------------
 // The entry points
 
-/// A conversion's result, or its error, which says so when the working
-/// directory isn't in the sandbox.
-fn result(raw: Raw, m: &Mounts) -> Result<Output> {
-    if raw.status != 0 {
-        let kind = raw.kind.unwrap_or_else(|| "Exception".into());
-        let mut message = raw.message.unwrap_or_default();
-        if let Some(note) = m.note() {
-            message = format!("{message}\n{note}");
-        }
-        return Err(Error { kind, message });
+/// A conversion's result, an error saying so when the working directory
+/// isn't in the sandbox.
+fn noted(mut raw: Raw, m: &Mounts) -> Raw {
+    if raw.status != 0
+        && let Some(note) = m.note()
+    {
+        raw.message = Some(format!("{}\n{note}", raw.message.unwrap_or_default()));
     }
-    Ok(Output {
-        bytes: raw.output,
-        log: serde_json::from_slice(&raw.log).unwrap_or_default(),
+    raw
+}
+
+/// The flag of the cancel token numbered `token`.
+fn flag(token: &Value) -> Result<Arc<AtomicBool>> {
+    let flag = token.as_i64().and_then(crate::cancel::flag);
+    flag.ok_or_else(|| {
+        refused(format!(
+            "\"cancel-token\": {token} is no token (dropped, or not a CancelToken's)"
+        ))
     })
+}
+
+/// A conversion's options (without the sandbox and the token) in the
+/// sandbox, `hooks` the callbacks they name, told `user`.
+pub(crate) fn convert_raw<H: Hook>(
+    options: Vec<u8>,
+    input: Option<&[u8]>,
+    dirs: &Dirs,
+    hooks: &mut [H],
+    user: Option<&Value>,
+    token: Option<&Value>,
+) -> Result<Raw> {
+    let cancel = token.map(flag).transpose()?;
+    if cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
+        return Err(Error::new(Error::CANCELLED, "the call was cancelled"));
+    }
+    let m = Mounts::new(dirs)?;
+    let raw = run(&m, dirs, Call::Options(options), input, hooks, user, cancel)?;
+    Ok(noted(raw, &m))
+}
+
+/// `pandoc ARGS` in the sandbox: the arguments as they are.
+pub(crate) fn args_raw(args: Vec<CString>, input: Option<&[u8]>, dirs: &Dirs) -> Result<Raw> {
+    let m = Mounts::new(dirs)?;
+    let none: &mut [Callback] = &mut [];
+    let raw = run(&m, dirs, Call::Args(args), input, none, None, None)?;
+    Ok(noted(raw, &m))
+}
+
+/// The module's pandoc command, `filters` (a JSON list naming `hooks`)
+/// replacing those pandoc found.
+pub(crate) fn main_raw<H: Hook>(
+    args: Vec<CString>,
+    filters: Option<Vec<u8>>,
+    hooks: &mut [H],
+    dirs: &Dirs,
+) -> Result<i32> {
+    let m = Mounts::new(dirs)?;
+    let status = run(&m, dirs, Call::Main(args, filters), None, hooks, None, None)?.status;
+    std::io::stdout()
+        .flush()
+        .map_err(|e| Error::new("PandocIOError", e.to_string()))?;
+    if let Some(note) = m.note().filter(|_| status != 0) {
+        eprintln!("{note}");
+    }
+    Ok(status)
 }
 
 /// [`crate::convert`] and [`crate::convert_with`] in the sandbox: the
@@ -1256,17 +1325,6 @@ pub(crate) fn convert(
             _ => None,
         },
     };
-    let cancel = match token {
-        None => None,
-        Some(v) => Some(v.as_i64().and_then(crate::cancel::flag).ok_or_else(|| {
-            refused(format!(
-                "\"cancel-token\": {v} is no token (dropped, or not a CancelToken's)"
-            ))
-        })?),
-    };
-    if cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
-        return Err(Error::new(Error::CANCELLED, "the call was cancelled"));
-    }
     let mut hooks = Vec::new();
     if let Some((entries, h)) = filters {
         map.insert("filters".into(), entries.into());
@@ -1274,19 +1332,16 @@ pub(crate) fn convert(
     }
     // what the callbacks are told: the options, the sandbox included
     let user = crate::user_options(options);
-    let m = Mounts::new(dirs)?;
-    result(
-        run(
-            &m,
-            dirs,
-            Call::Options(o.to_string()),
-            input,
-            &mut hooks,
-            Some(&user),
-            cancel,
-        )?,
-        &m,
-    )
+    let options = o.to_string().into_bytes();
+    convert_raw(
+        options,
+        input,
+        dirs,
+        &mut hooks,
+        Some(&user),
+        token.as_ref(),
+    )?
+    .result()
 }
 
 /// [`crate::convert_args`] in the sandbox: the arguments as they are.
@@ -1295,12 +1350,7 @@ pub(crate) fn convert_args<S: AsRef<str>>(
     input: Option<&[u8]>,
     dirs: &Dirs,
 ) -> Result<Output> {
-    let args = args.iter().map(|a| a.as_ref().to_owned()).collect();
-    let m = Mounts::new(dirs)?;
-    result(
-        run(&m, dirs, Call::Args(args), input, &mut [], None, None)?,
-        &m,
-    )
+    args_raw(crate::c_strings(args)?, input, dirs)?.result()
 }
 
 /// [`crate::main`] in the sandbox: the module's pandoc command, on this
@@ -1312,29 +1362,11 @@ pub(crate) fn main<S: AsRef<str>>(
     filters: Option<Callbacks<'_>>,
     dirs: &Dirs,
 ) -> Result<i32> {
-    let args = args.iter().map(|a| a.as_ref().to_owned()).collect();
     let (json, mut hooks) = match filters {
-        Some((entries, hooks)) => (Some(Value::from(entries).to_string()), hooks),
+        Some((entries, hooks)) => (Some(Value::from(entries).to_string().into_bytes()), hooks),
         None => (None, Vec::new()),
     };
-    let m = Mounts::new(dirs)?;
-    let status = run(
-        &m,
-        dirs,
-        Call::Main(args, json),
-        None,
-        &mut hooks,
-        None,
-        None,
-    )?
-    .status;
-    std::io::stdout()
-        .flush()
-        .map_err(|e| Error::new("PandocIOError", e.to_string()))?;
-    if let Some(note) = m.note().filter(|_| status != 0) {
-        eprintln!("{note}");
-    }
-    Ok(status)
+    main_raw(crate::c_strings(args)?, json, &mut hooks, dirs)
 }
 
 #[cfg(test)]
@@ -1457,7 +1489,7 @@ mod tests {
     fn compiled_from_a_worker_with_a_conversion_queued() {
         let (done, said) = mpsc::channel();
         std::thread::spawn(move || {
-            let loaded = OnceLock::new();
+            let loaded = std::sync::OnceLock::new();
             let load = || {
                 loaded
                     .get_or_init(|| compile(&tiny(b'w'), Path::new("w.wasm")).unwrap())

@@ -538,3 +538,27 @@ fn a_wasm_filter_hands_on_its_bytes_unchecked() {
         assert!(!e.message.contains("its input is what"), "{e}");
     }
 }
+
+#[test]
+fn what_it_writes_is_capped_as_its_memory() {
+    for (class, stream) in [("flood", "output"), ("flood-error", "error")] {
+        let got = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = got.clone();
+        let f = wasm("misbehave")
+            .max_memory(Some(16 << 20))
+            .stderr_to(move |b| {
+                count.fetch_add(b.len(), std::sync::atomic::Ordering::SeqCst);
+            });
+        let e = convert_with(
+            &json!({"from": "markdown", "to": "plain"}),
+            Some(format!("```{class}\n```\n").as_bytes()),
+            vec![f.into_filter()],
+        )
+        .unwrap_err();
+        let said = format!("to its standard {stream}");
+        assert!(e.message.contains(&said), "{e}");
+        let got = got.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(got <= 16 << 20, "{got}");
+        assert_eq!(got > 0, class == "flood-error");
+    }
+}

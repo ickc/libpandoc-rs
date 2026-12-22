@@ -150,7 +150,7 @@ fn a_wasm_filter_sees_only_what_it_is_given() {
     assert_eq!(told["env"], json!(OWN));
 
     // the variable, read when the filter runs, not when it is made (as in
-    // Python and Julia): several names, empty entries skipped, one the
+    // Python): several names, empty entries skipped, one the
     // process lacks left out
     set(ENV_VAR, Some("LIBPANDOC_TEST_SECRET"));
     let f = filter();

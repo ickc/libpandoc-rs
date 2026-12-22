@@ -1,7 +1,7 @@
-//! Raw bindings to libpandoc's C ABI (`libpandoc.h`, ABI 1.17): pandoc as a
+//! Raw bindings to libpandoc's C ABI (`libpandoc.h`, ABI 1.20): pandoc as a
 //! C library. See the `libpandoc` crate for a safe API.
 //!
-//! They are for a library of ABI 1.17 or a later 1.x
+//! They are for a library of ABI 1.20 or a later 1.x
 //! ([`LIBPANDOC_ABI_VERSION`]): a program using them checks
 //! [`pandoc_abi_version`] before anything else, as `libpandoc.h` asks (the
 //! `libpandoc` crate does, once).
@@ -18,7 +18,7 @@
 use std::ffi::{c_char, c_int, c_void};
 
 pub const LIBPANDOC_ABI_VERSION_MAJOR: c_int = 1;
-pub const LIBPANDOC_ABI_VERSION_MINOR: c_int = 17;
+pub const LIBPANDOC_ABI_VERSION_MINOR: c_int = 20;
 /// The ABI these bindings are for (major * 1000 + minor): a library works
 /// with them if its [`pandoc_abi_version`] has the same major and a minor at
 /// least as large.
@@ -140,6 +140,21 @@ unsafe extern "C" {
     /// `out` is NULL or the buffer libpandoc passed to the running callback;
     /// `data` readable for `len` bytes.
     pub fn pandoc_buffer_set(out: *mut pandoc_buffer, data: *const c_char, len: usize);
+    /// A format of the caller's (from 1.20): `name` (lower-case letters,
+    /// digits, `_` and `:`; not `pandoc:...`) is read and written by `fn_`
+    /// wherever pandoc takes a format, for the process, for good. `fn_` is
+    /// called as a filter, with a context that says what for (`libpandoc.h`).
+    /// 0, or -1: not a name, no function, or registered with another.
+    ///
+    /// # Safety
+    ///
+    /// `name` NUL-terminated; `fn_` sound to call with `userdata` at any time
+    /// from now on, from any thread and from several at once.
+    pub fn pandoc_register_format(
+        name: *const c_char,
+        fn_: pandoc_filter_fn,
+        userdata: *mut c_void,
+    ) -> c_int;
     /// [`pandoc_convert`], with callback filters the options name as
     /// `{"type": "callback", "index": i}`.
     ///

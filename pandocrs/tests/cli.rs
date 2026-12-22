@@ -97,6 +97,15 @@ fn is_pandoc() {
     assert!(err.contains("nope"), "{err}");
 }
 
+#[test]
+fn pandadowns_formats() {
+    let (status, out, _) = pandocrs(&["-f", "pfm+mark", "-t", "html"], "==hi==");
+    assert_eq!((status, out.as_str()), (0, "<p><mark>hi</mark></p>\n"));
+    let args = ["-f", "pandadown:gfm", "-t", "pfm"];
+    let (status, out, _) = pandocrs(&args, "__hi__");
+    assert_eq!((status, out.as_str()), (0, "**hi**\n"));
+}
+
 /// A standard output closed before anything is written to it (as `| head`
 /// may leave it): pandoc's status and nothing said, as with pandoc, for
 /// pandoc's output and for pandocrs's own line after it (`--version`).

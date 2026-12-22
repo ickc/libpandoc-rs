@@ -7,7 +7,8 @@
 //! opens: pandoc does, when it writes the document (what the filter's own
 //! limits don't cover), `garble` writes `not a document` instead of the
 //! document (what pandoc, or a filter after it in the same exchange, is
-//! then given).
+//! then given), `flood` and `flood-error` write 512 MiB to its standard
+//! output or error (stopped by a memory limit too).
 use std::io::Write;
 
 use panir::{Attr, Block, CodeBlock, Ctx, Filter, Image, Inline, Target};
@@ -35,6 +36,20 @@ impl Filter for Misbehave {
             {
                 eprintln!("misbehave: {}: {e}", text.trim());
                 std::process::exit(3);
+            }
+            for (class, out) in [
+                ("flood", &mut std::io::stdout() as &mut dyn std::io::Write),
+                ("flood-error", &mut std::io::stderr()),
+            ] {
+                if attr.classes.iter().any(|c| c == class) {
+                    // 512 MiB
+                    let part = vec![b'x'; 1 << 16];
+                    for _ in 0..1 << 13 {
+                        if out.write_all(&part).is_err() {
+                            std::process::exit(7);
+                        }
+                    }
+                }
             }
             if attr.classes.iter().any(|c| c == "garble") {
                 let mut out = std::io::stdout();
