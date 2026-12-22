@@ -91,6 +91,7 @@ mod backend;
 /// `PandocFilterError`, ...), `Timeout` (a time limit), `Cancelled` (a
 /// [`CancelToken`]), or `Exception` (anything else), and its message.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Error {
     pub kind: String,
     pub message: String,
@@ -136,6 +137,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// output; empty with an output file) and pandoc's log messages, as
 /// `--log` writes them (warnings and info).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Output {
     pub bytes: Vec<u8>,
     pub log: Vec<Value>,
@@ -516,6 +518,7 @@ pub fn read_as(input: &str, conversion: &Conversion) -> Result<Pandoc> {
 /// warnings, such as an include file not found), as a conversion's
 /// [`Output::log`]: the setup's, then each input's, in order.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ReadMany {
     pub docs: Vec<Result<Pandoc>>,
     pub log: Vec<Value>,
@@ -839,6 +842,7 @@ pub type FuncFilter<'a> = Box<dyn FnMut(&mut Pandoc, &Conversion) -> Result<(), 
 /// share one, unless `"separate-filters": true` (or
 /// `LIBPANDOC_SEPARATE_FILTERS=1`) makes each its own; one of pandoc's own
 /// ends a run (the crate's README: "Consecutive filters").
+#[non_exhaustive]
 pub enum Filter<'a> {
     /// An entry of pandoc's "filters" option, as is: a path, `"citeproc"`,
     /// `"panclude"`, or `{"type": "lua", "path": ...}`.
