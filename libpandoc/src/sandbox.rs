@@ -67,7 +67,7 @@ use crate::wasm::{
     Limits, MAX_MEMORY_VAR, TIMEOUT_VAR, deadline, engine, parse_memory, parse_timeout, seconds,
     ticking,
 };
-use crate::{BoxError, Callback, Callbacks, Error, Output, Result};
+use crate::{BoxError, Callback, Callbacks, Error, Output, Raw, Result};
 
 /// The environment variables setting the sandbox for the argument forms.
 pub(crate) const READ_VAR: &str = "LIBPANDOC_SANDBOX";
@@ -874,17 +874,6 @@ enum Call {
     Options(String),
     Args(Vec<String>),
     Main(Vec<String>, Option<String>),
-}
-
-/// A call's result as the module gives it, the log as its bytes (for
-/// `pandoc_main`, its status only).
-#[derive(Default)]
-struct Raw {
-    status: i32,
-    output: Vec<u8>,
-    kind: Option<String>,
-    message: Option<String>,
-    log: Vec<u8>,
 }
 
 /// Run the call in a fresh instance of the module, on a thread of its own

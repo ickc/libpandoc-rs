@@ -96,6 +96,10 @@ mod sandbox;
 mod engine;
 
 #[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub mod binding;
+
+#[cfg(not(target_family = "wasm"))]
 mod cancel;
 #[cfg(not(target_family = "wasm"))]
 pub use cancel::CancelToken;
@@ -305,14 +309,52 @@ mod backend {
     }
 }
 
+/// A call's result as libpandoc gives it, the log as its JSON.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+pub(crate) struct Raw {
+    pub(crate) status: i32,
+    pub(crate) output: Vec<u8>,
+    pub(crate) kind: Option<String>,
+    pub(crate) message: Option<String>,
+    pub(crate) log: Vec<u8>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Raw {
+    fn result(self) -> Result<Output> {
+        if self.status != 0 {
+            return Err(Error {
+                kind: self.kind.unwrap_or_else(|| "Exception".into()),
+                message: self.message.unwrap_or_default(),
+            });
+        }
+        Ok(Output {
+            bytes: self.output,
+            log: serde_json::from_slice(&self.log).unwrap_or_default(),
+        })
+    }
+}
+
 /// Take a result from libpandoc and free it.
+///
+/// # Safety
+///
+/// As [`take_raw`].
+#[cfg(not(target_family = "wasm"))]
+unsafe fn take(r: *mut sys::pandoc_result) -> Result<Output> {
+    // SAFETY: the caller's promise.
+    unsafe { take_raw(r) }.result()
+}
+
+/// Take a result from libpandoc, whatever it says, and free it.
 ///
 /// # Safety
 ///
 /// `r` is what a libpandoc call returned (NULL panics), not yet freed, and
 /// not used after.
 #[cfg(not(target_family = "wasm"))]
-unsafe fn take(r: *mut sys::pandoc_result) -> Result<Output> {
+unsafe fn take_raw(r: *mut sys::pandoc_result) -> Raw {
     assert!(!r.is_null(), "libpandoc returned no result");
     // SAFETY: a result from libpandoc, not freed (the caller's promise),
     // until `pandoc_result_free` below.
@@ -320,25 +362,17 @@ unsafe fn take(r: *mut sys::pandoc_result) -> Result<Output> {
     let cstr = |p: *mut c_char| {
         // SAFETY: the result's strings are NUL-terminated or NULL
         // (libpandoc.h), and live until it is freed below.
-        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_bytes())
     };
-    let out = if res.status == 0 {
-        let bytes = if res.output.is_null() {
-            Vec::new()
-        } else {
-            // SAFETY: `output` holds `output_len` bytes (libpandoc.h), until
-            // the result is freed below; copied.
-            unsafe { std::slice::from_raw_parts(res.output.cast::<u8>(), res.output_len) }.to_vec()
-        };
-        let log = cstr(res.log)
-            .and_then(|l| serde_json::from_str(&l).ok())
-            .unwrap_or_default();
-        Ok(Output { bytes, log })
-    } else {
-        Err(Error {
-            kind: cstr(res.error_kind).unwrap_or_else(|| "Exception".into()),
-            message: cstr(res.error_message).unwrap_or_default(),
-        })
+    let text = |p| cstr(p).map(|b| String::from_utf8_lossy(b).into_owned());
+    let out = Raw {
+        status: res.status,
+        // SAFETY: `output` is NULL or holds `output_len` bytes
+        // (libpandoc.h), until the result is freed below; copied.
+        output: unsafe { bytes(res.output, res.output_len) }.to_vec(),
+        kind: text(res.error_kind),
+        message: text(res.error_message),
+        log: cstr(res.log).unwrap_or(b"[]").to_vec(),
     };
     // SAFETY: freed once, and nothing borrowed from it is left (`out` owns
     // copies).
@@ -1164,11 +1198,35 @@ pub(crate) fn callbacks(filters: Vec<Filter<'_>>, separate: bool) -> Callbacks<'
 }
 
 #[cfg(not(target_family = "wasm"))]
+/// What a callback of libpandoc's runs: on the document and the context as
+/// JSON text, given the conversion's options.
+pub(crate) trait Hook {
+    fn answer(
+        &mut self,
+        doc: &[u8],
+        context: &[u8],
+        options: Option<&Value>,
+    ) -> Result<Vec<u8>, BoxError>;
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Hook for Callback<'_> {
+    fn answer(
+        &mut self,
+        doc: &[u8],
+        context: &[u8],
+        options: Option<&Value>,
+    ) -> Result<Vec<u8>, BoxError> {
+        self.run(doc, &conversion(context, options.cloned()))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 /// The state of one callback: what it runs, the conversion's options, and
 /// a panic caught in it, raised again after pandoc returns.
-struct Slot<'a, 'b> {
-    f: &'b mut Callback<'a>,
-    options: Option<Value>,
+struct Slot<'b> {
+    f: &'b mut dyn Hook,
+    options: Option<&'b Value>,
     panic: Option<Box<dyn Any + Send>>,
 }
 
@@ -1201,8 +1259,7 @@ unsafe extern "C" fn trampoline(
         )
     };
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
-        let conversion = conversion(context, slot.options.clone());
-        slot.f.run(doc, &conversion)
+        slot.f.answer(doc, context, slot.options)
     }));
     let (status, answer) = match result {
         Ok(Ok(doc)) => (0, doc),
@@ -1260,11 +1317,22 @@ fn with_filters<T>(
     options: Option<Value>,
     call: impl FnOnce(Vec<Value>, &[sys::pandoc_filter]) -> T,
 ) -> T {
-    let mut slots: Vec<Slot> = fns
+    with_hooks(&mut fns, options.as_ref(), |array| call(entries, array))
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// Run `call` with `hooks` as libpandoc's filter array, valid until it
+/// returns; raise a hook's panic.
+fn with_hooks<H: Hook, T>(
+    hooks: &mut [H],
+    options: Option<&Value>,
+    call: impl FnOnce(&[sys::pandoc_filter]) -> T,
+) -> T {
+    let mut slots: Vec<Slot> = hooks
         .iter_mut()
         .map(|f| Slot {
             f,
-            options: options.clone(),
+            options,
             panic: None,
         })
         .collect();
@@ -1275,7 +1343,7 @@ fn with_filters<T>(
             userdata: (s as *mut Slot).cast(),
         })
         .collect();
-    let result = call(entries, &array);
+    let result = call(&array);
     if let Some(p) = slots.iter_mut().find_map(|s| s.panic.take()) {
         panic::resume_unwind(p);
     }
