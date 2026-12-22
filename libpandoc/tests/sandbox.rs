@@ -1181,6 +1181,8 @@ fn a_wasm_filter_sees_its_own_directories() {
             "--bin",
             "include",
         ])
+        // (into `filters/target`, whatever this build's folder is)
+        .env_remove("CARGO_TARGET_DIR")
         .current_dir(&root)
         .status()
         .unwrap();

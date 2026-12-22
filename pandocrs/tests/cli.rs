@@ -33,6 +33,8 @@ fn wasm_filters() -> &'static PathBuf {
         let dir = root().join("filters");
         let ok = Command::new(env!("CARGO"))
             .args(["build", "--release", "--target", "wasm32-wasip1", "--quiet"])
+            // (into `filters/target`, whatever this build's folder is)
+            .env_remove("CARGO_TARGET_DIR")
             .current_dir(&dir)
             .status()
             .unwrap()

@@ -144,6 +144,8 @@ mod wasm {
             let ok = std::process::Command::new(env!("CARGO"))
                 .args(["build", "--release", "--target", "wasm32-wasip1", "--quiet"])
                 .args(["--bin", "citeproc"])
+                // (into `filters/target`, whatever this build's folder is)
+                .env_remove("CARGO_TARGET_DIR")
                 .current_dir(&root)
                 .status()
                 .unwrap()

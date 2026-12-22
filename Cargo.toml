@@ -21,7 +21,7 @@ libpandoc = { path = "libpandoc", version = "0.1.0" }
 panir = { git = "https://github.com/ickc/panir", rev = "bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb" }
 # pandadown, its main; on the
 # same panir as here, so that a document is one type
-pandadown = { git = "https://github.com/ickc/pandadown", rev = "421116fb79021619c08b3a0846bdcc0e120dd8d6" }
+pandadown = { git = "https://github.com/ickc/pandadown", rev = "9a510844e511952f61dc12c1175c50e5e3491f07" }
 serde_json = { version = "1", features = ["raw_value"] }
 
 # every `unsafe` says why it is sound (a `// SAFETY:` comment), and an
