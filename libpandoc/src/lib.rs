@@ -495,6 +495,15 @@ mod sandbox {
     }
 }
 
+/// Arguments, NUL-terminated.
+#[cfg(not(target_family = "wasm"))]
+fn c_strings<S: AsRef<str>>(args: &[S]) -> Result<Vec<CString>> {
+    let nul = |_| Error::new("Exception", "an argument contains NUL");
+    args.iter()
+        .map(|a| CString::new(a.as_ref()).map_err(nul))
+        .collect()
+}
+
 /// Keep CStrings alive and give their pointers as an argv.
 #[cfg(not(target_family = "wasm"))]
 struct Argv {
@@ -505,13 +514,7 @@ struct Argv {
 #[cfg(not(target_family = "wasm"))]
 impl Argv {
     fn new<S: AsRef<str>>(args: &[S]) -> Result<Argv> {
-        let strings = args
-            .iter()
-            .map(|a| {
-                CString::new(a.as_ref())
-                    .map_err(|_| Error::new("Exception", "an argument contains NUL"))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let strings = c_strings(args)?;
         let ptrs = strings.iter().map(|s| s.as_ptr()).collect();
         Ok(Argv {
             _strings: strings,

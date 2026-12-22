@@ -83,14 +83,17 @@
 //! Compiled code is cached (wasmtime's cache, e.g. `~/.cache/wasmtime`), so
 //! only a filter's first run pays for compiling it.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use wasmtime::{Caller, Config, Engine, Linker, Module, ResourceLimiter, Store};
+use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::p1::{self, WasiP1Ctx};
-use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
+use wasmtime_wasi::p2::pipe::MemoryInputPipe;
+use wasmtime_wasi::p2::{OutputStream, Pollable, StreamError};
 use wasmtime_wasi::{FsPerms, I32Exit, WasiCtxBuilder};
 
 use crate::{BoxError, Conversion, Error, Filter, Output, Result};
@@ -386,7 +389,12 @@ pub struct WasmFilter {
     env: Option<Vec<(String, Option<String>)>>,
     timeout: Option<Option<Duration>>,
     max_memory: Option<Option<usize>>,
+    /// where its standard error goes (`None`: this process's)
+    stderr: Option<Arc<Stderr>>,
 }
+
+/// What is given a filter's standard error.
+type Stderr = dyn Fn(&[u8]) + Send + Sync;
 
 /// The limits a run has.
 #[derive(Clone, Copy)]
@@ -420,7 +428,16 @@ impl WasmFilter {
             env: None,
             timeout: None,
             max_memory: None,
+            stderr: None,
         }
+    }
+
+    /// Give the filter's standard error to `to`, as it writes it (for our
+    /// bindings in other languages).
+    #[doc(hidden)]
+    pub fn stderr_to(mut self, to: impl Fn(&[u8]) + Send + Sync + 'static) -> Self {
+        self.stderr = Some(Arc::new(to));
+        self
     }
 
     /// The limits of a run beginning now.
@@ -447,7 +464,9 @@ impl WasmFilter {
 
     /// Let the filter's memory grow to this many bytes at most (`None`: as
     /// far as wasm allows, 4 GiB), instead of what
-    /// `LIBPANDOC_WASM_MAX_MEMORY` says.
+    /// `LIBPANDOC_WASM_MAX_MEMORY` says. It caps what the filter writes to its
+    /// standard output, which is kept here until it ends, and to its standard
+    /// error, each.
     pub fn max_memory(mut self, bytes: Option<usize>) -> Self {
         self.max_memory = Some(bytes);
         self
@@ -577,11 +596,22 @@ impl WasmFilter {
         let preopens = self.preopens()?;
         let bounds = self.bounds()?;
         let vars = self.vars()?;
-        let stdout = MemoryOutputPipe::new(usize::MAX);
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let stdout = Capped::new(bounds.max_memory, {
+            let written = written.clone();
+            move |b| locked(&written).extend_from_slice(b)
+        });
+        let stderr = match self.stderr.clone() {
+            Some(to) => Capped::new(bounds.max_memory, move |b| to(b)),
+            None => Capped::new(bounds.max_memory, |b| {
+                // (closed: nowhere to say it)
+                let _ = std::io::stderr().write_all(b);
+            }),
+        };
         let mut wasi = WasiCtxBuilder::new();
         wasi.stdin(MemoryInputPipe::new(doc.to_vec()))
             .stdout(stdout.clone())
-            .inherit_stderr()
+            .stderr(stderr.clone())
             .arg(&self.name)
             .arg(conversion.format.as_deref().unwrap_or(""));
         for (k, v) in env(conversion) {
@@ -628,6 +658,17 @@ impl WasmFilter {
             // its time ran out in a call to pandoc: stopped, whatever it did
             return Err(self.out_of_time(started, bounds).into());
         }
+        for (stream, name) in [(&stdout, "output"), (&stderr, "error")] {
+            if let (Some(m), true) = (bounds.max_memory, stream.over()) {
+                // (the write that failed ended it)
+                return Err(format!(
+                    "{}: wrote more than its memory limit ({m} bytes, {MAX_MEMORY_VAR}) to its \
+                     standard {name}",
+                    self.name
+                )
+                .into());
+            }
+        }
         match ran {
             Ok(()) => {}
             Err(e) => match e.downcast_ref::<I32Exit>() {
@@ -645,10 +686,7 @@ impl WasmFilter {
             },
         }
         drop(store);
-        Ok(stdout
-            .try_into_inner()
-            .map(|b| b.to_vec())
-            .unwrap_or_default())
+        Ok(std::mem::take(&mut *locked(&written)))
     }
 
     /// What a trap means: the limits it was stopped by, if any; else
@@ -737,6 +775,84 @@ struct Host {
     limits: Limits,
     deadline: Option<Instant>,
     out_of_time: bool,
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A filter's standard output or error: what it writes given to a function,
+/// up to a limit; the write past it ends the filter.
+#[derive(Clone)]
+struct Capped(Arc<Mutex<Sink>>);
+
+type Write = dyn FnMut(&[u8]) + Send;
+
+struct Sink {
+    left: usize,
+    over: bool,
+    write: Box<Write>,
+}
+
+impl Capped {
+    fn new(limit: Option<usize>, write: impl FnMut(&[u8]) + Send + 'static) -> Self {
+        Capped(Arc::new(Mutex::new(Sink {
+            left: limit.unwrap_or(usize::MAX),
+            over: false,
+            write: Box::new(write),
+        })))
+    }
+
+    fn over(&self) -> bool {
+        locked(&self.0).over
+    }
+}
+
+impl StdoutStream for Capped {
+    fn p2_stream(&self) -> Box<dyn OutputStream> {
+        Box::new(self.clone())
+    }
+
+    /// (WASI 0.3's, which no filter here is: nothing is written)
+    fn async_stream(&self) -> Box<dyn tokio::io::AsyncWrite + Send + Sync> {
+        Box::new(wasmtime_wasi::p2::pipe::MemoryOutputPipe::new(0))
+    }
+}
+
+impl IsTerminal for Capped {
+    fn is_terminal(&self) -> bool {
+        false
+    }
+}
+
+#[wasmtime_wasi::async_trait]
+impl Pollable for Capped {
+    async fn ready(&mut self) {}
+}
+
+impl OutputStream for Capped {
+    fn write(&mut self, b: bytes::Bytes) -> std::result::Result<(), StreamError> {
+        let mut sink = locked(&self.0);
+        if b.len() > sink.left {
+            sink.over = true;
+            return Err(StreamError::Trap(wasmtime::Error::msg(
+                "it wrote more than its limit",
+            )));
+        }
+        if sink.left != usize::MAX {
+            sink.left -= b.len();
+        }
+        (sink.write)(&b);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::result::Result<(), StreamError> {
+        Ok(())
+    }
+
+    fn check_write(&mut self) -> std::result::Result<usize, StreamError> {
+        Ok(1 << 20)
+    }
 }
 
 /// A filter's memory limit, and whether it was reached.

@@ -22,7 +22,7 @@ pandadown = ["dep:pandadown"]
 # wasmtime, and conversions in a directory sandbox ("sandbox": {"read":
 # [...], "write": [...]}) in libpandoc.wasm, which libpandoc-sys finds (or
 # downloads, with its `download` feature)
-wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:sha2", "dep:rayon", "libpandoc-sys/wasm"]
+wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:bytes", "dep:tokio", "dep:sha2", "dep:rayon", "libpandoc-sys/wasm"]
 
 [dependencies]
 panir.workspace = true
@@ -35,6 +35,9 @@ libpandoc-sys.workspace = true
 pandadown = { workspace = true, optional = true }
 wasmtime = { version = "50", optional = true, default-features = false, features = ["cranelift", "cache", "parallel-compilation", "runtime", "std", "gc", "gc-drc"] }
 wasmtime-wasi = { version = "50", optional = true, default-features = false, features = ["p1"] }
+# (for the types in wasmtime-wasi's stream traits: a filter's output, capped)
+bytes = { version = "1", optional = true }
+tokio = { version = "1", optional = true, default-features = false }
 # the name of libpandoc.wasm's compiled code in the cache (libpandoc-sys's sha2)
 sha2 = { version = "0.11", optional = true }
 # the threads libpandoc.wasm is compiled on (wasmtime's own pool, bounded:

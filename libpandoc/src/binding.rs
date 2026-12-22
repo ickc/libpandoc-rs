@@ -154,3 +154,107 @@ pub fn query(query: &[u8]) -> Result<Answer> {
 pub fn set_num_threads(n: c_int) -> c_int {
     sys::pandoc_set_num_threads(n)
 }
+
+/// Run a wasm filter on a document, given libpandoc's context for a callback.
+#[cfg(feature = "wasm")]
+pub fn run_wasm(
+    f: &crate::wasm::WasmFilter,
+    doc: &[u8],
+    context: &[u8],
+) -> Result<Vec<u8>, BoxError> {
+    f.run(doc, &crate::conversion(context, None))
+}
+
+/// A directory sandbox, for the calls above run in libpandoc.wasm.
+#[cfg(feature = "wasm")]
+pub mod sandboxed {
+    use std::ffi::CStr;
+    use std::path::PathBuf;
+
+    use super::{Answer, Hook};
+    use crate::{Raw, Result, sandbox, wasm};
+
+    /// The directories, and the limits: `None`: the environment's; 0: none.
+    #[derive(Default)]
+    pub struct Dirs {
+        pub read: Vec<PathBuf>,
+        pub write: Vec<PathBuf>,
+        pub timeout: Option<f64>,
+        pub max_memory: Option<u64>,
+    }
+
+    impl From<Dirs> for sandbox::Dirs {
+        fn from(d: Dirs) -> Self {
+            sandbox::Dirs {
+                read: d.read,
+                write: d.write,
+                timeout: d.timeout.map(limit_time),
+                max_memory: d.max_memory.map(limit_memory),
+            }
+        }
+    }
+
+    /// Seconds as a limit (0: none).
+    pub fn limit_time(t: f64) -> Option<std::time::Duration> {
+        wasm::seconds(t).filter(|_| t > 0.0)
+    }
+
+    /// Bytes as a limit (0: none; more than a `usize` holds: none in practice).
+    pub fn limit_memory(n: u64) -> Option<usize> {
+        (n > 0).then(|| usize::try_from(n).unwrap_or(usize::MAX))
+    }
+
+    /// The libpandoc.wasm to use when `LIBPANDOC_WASM` names none.
+    pub fn give_wasm(path: PathBuf) {
+        sandbox::give_wasm(path);
+    }
+
+    /// A failure of the sandbox's own as a call's answer.
+    fn answer(r: Result<Raw>) -> Answer {
+        r.unwrap_or_else(|e| Raw {
+            status: 1,
+            kind: Some(e.kind),
+            message: Some(e.message),
+            log: b"[]".to_vec(),
+            ..Raw::default()
+        })
+        .into()
+    }
+
+    /// [`super::convert`] in the sandbox; `token`: a [`crate::CancelToken`]'s
+    /// number, never in the options.
+    pub fn convert(
+        dirs: Dirs,
+        options: &[u8],
+        input: Option<&[u8]>,
+        hooks: &mut [Hook<'_>],
+        token: Option<i64>,
+    ) -> Answer {
+        let token = token.map(Into::into);
+        answer(sandbox::convert_raw(
+            options.to_vec(),
+            input,
+            &dirs.into(),
+            hooks,
+            None,
+            token.as_ref(),
+        ))
+    }
+
+    /// [`super::convert_args`] in the sandbox.
+    pub fn convert_args(dirs: Dirs, args: &[&CStr], input: Option<&[u8]>) -> Answer {
+        let args = args.iter().map(|&a| a.to_owned()).collect();
+        answer(sandbox::args_raw(args, input, &dirs.into()))
+    }
+
+    /// [`super::main`] in the sandbox; an error is the sandbox's own.
+    pub fn main(
+        dirs: Dirs,
+        args: &[&CStr],
+        filters: Option<&[u8]>,
+        hooks: &mut [Hook<'_>],
+    ) -> Result<i32> {
+        let args = args.iter().map(|&a| a.to_owned()).collect();
+        sandbox::main_raw(args, filters.map(<[u8]>::to_vec), hooks, &dirs.into())
+    }
+}
