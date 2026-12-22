@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use libpandoc::convert_with;
-use libpandoc::wasm::{ENV_VAR, WasmFilter};
+use libpandoc::wasm::{DIRS_VAR, ENV_VAR, MAX_MEMORY_VAR, TIMEOUT_VAR, WasmFilter};
 use serde_json::{Value, json};
 
 /// The example filter `conversion`, built for wasm.
@@ -81,6 +81,14 @@ fn error<E: std::fmt::Display>(r: Result<WasmFilter, E>) -> String {
     }
 }
 
+/// What a conversion with the filter fails with.
+fn failure(f: WasmFilter) -> String {
+    let done = convert_with(&json!({"to": "json"}), Some(b"x"), vec![f.into_filter()]);
+    let message = done.map(|_| ()).unwrap_err().message;
+    // (after what pandoc says of any filter that fails)
+    message.split_once("filters[0]: ").unwrap().1.to_owned()
+}
+
 #[test]
 fn a_wasm_filter_sees_only_what_it_is_given() {
     // SAFETY: the only test in this binary: no other thread reads the
@@ -106,8 +114,8 @@ fn a_wasm_filter_sees_only_what_it_is_given() {
     let names = told_in(filter(), json!({"to": "json"}))["env"].clone();
     assert_eq!(names, json!(OWN));
 
-    // by name, with the process's values at the call; one it lacks is
-    // left out
+    // by name, with the process's values when it runs; one it lacks then
+    // is left out
     let f = filter()
         .pass_env(["LIBPANDOC_TEST_A", "LIBPANDOC_TEST_MISSING"])
         .unwrap();
@@ -116,7 +124,7 @@ fn a_wasm_filter_sees_only_what_it_is_given() {
         seen(f),
         (
             vec!["LIBPANDOC_TEST_A".into()],
-            json!({"LIBPANDOC_TEST_A": "a"})
+            json!({"LIBPANDOC_TEST_A": "changed"})
         )
     );
     set("LIBPANDOC_TEST_A", Some("a"));
@@ -141,22 +149,22 @@ fn a_wasm_filter_sees_only_what_it_is_given() {
     assert_eq!(told["sandbox"], "false");
     assert_eq!(told["env"], json!(OWN));
 
-    // the variable, read when the filter is made: several names, empty
-    // entries skipped, one the process lacks left out
+    // the variable, read when the filter runs, not when it is made (as in
+    // Python and Julia): several names, empty entries skipped, one the
+    // process lacks left out
+    set(ENV_VAR, Some("LIBPANDOC_TEST_SECRET"));
+    let f = filter();
     set(
         ENV_VAR,
         Some(",LIBPANDOC_TEST_A,,LIBPANDOC_TEST_MISSING,LIBPANDOC_TEST_B,"),
     );
-    let f = filter();
     set("LIBPANDOC_TEST_A", Some("changed"));
-    set("LIBPANDOC_TEST_MISSING", Some("late"));
     let both = (
         vec!["LIBPANDOC_TEST_A".into(), "LIBPANDOC_TEST_B".into()],
-        json!({"LIBPANDOC_TEST_A": "a", "LIBPANDOC_TEST_B": "b"}),
+        json!({"LIBPANDOC_TEST_A": "changed", "LIBPANDOC_TEST_B": "b"}),
     );
     assert_eq!(seen(f), both);
     set("LIBPANDOC_TEST_A", Some("a"));
-    set("LIBPANDOC_TEST_MISSING", None);
     // a program's choice replaces it
     assert_eq!(seen(filter().no_env()), none);
     assert_eq!(seen(filter().pass_env::<&str>([]).unwrap()), none);
@@ -200,9 +208,8 @@ fn a_wasm_filter_sees_only_what_it_is_given() {
         ("=canary", r#""=...""#),
     ] {
         set(ENV_VAR, Some(entry));
-        let e = error(WasmFilter::from_file(&path));
         assert_eq!(
-            e,
+            failure(filter()),
             format!("LIBPANDOC_WASM_ENV: not a variable's name: {says}")
         );
     }
@@ -230,15 +237,32 @@ fn a_wasm_filter_sees_only_what_it_is_given() {
         // SAFETY: as `set`
         unsafe { std::env::set_var("LIBPANDOC_TEST_BAD", bad) };
         assert_eq!(
-            error(filter().pass_env(["LIBPANDOC_TEST_BAD"])),
+            failure(filter().pass_env(["LIBPANDOC_TEST_BAD"]).unwrap()),
             format!("{shown}: LIBPANDOC_TEST_BAD: its value is not UTF-8")
         );
         set(ENV_VAR, Some("LIBPANDOC_TEST_BAD"));
         assert_eq!(
-            error(WasmFilter::from_file(&path)),
+            failure(filter()),
             "LIBPANDOC_WASM_ENV: LIBPANDOC_TEST_BAD: its value is not UTF-8"
         );
         set(ENV_VAR, None);
         set("LIBPANDOC_TEST_BAD", None);
     }
+
+    // the limits too: read when it runs, and a program's in their place
+    let f = filter();
+    set(TIMEOUT_VAR, Some("soon"));
+    assert_eq!(failure(f), r#"LIBPANDOC_WASM_TIMEOUT: seconds, not "soon""#);
+    seen(filter().timeout(None));
+    set(TIMEOUT_VAR, None);
+    let f = filter();
+    set(MAX_MEMORY_VAR, Some("lots"));
+    assert!(failure(f).starts_with("LIBPANDOC_WASM_MAX_MEMORY: "));
+    seen(filter().max_memory(None));
+    set(MAX_MEMORY_VAR, None);
+    let f = filter();
+    set(DIRS_VAR, Some("/nonexistent"));
+    assert!(failure(f).contains("LIBPANDOC_WASM_DIRS: /nonexistent"));
+    seen(filter().no_files());
+    set(DIRS_VAR, None);
 }

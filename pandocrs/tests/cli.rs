@@ -436,9 +436,10 @@ fn a_wasm_filter_is_given_the_variables_named() {
             values,
             json!({"LIBPANDOC_TEST_A": "a", "LIBPANDOC_TEST_B": "b"})
         );
-        let prog = match wasm_filter {
-            false => "pandocrs",
-            true => "wasm-filter",
+        // (in a conversion, after what pandoc says of any filter that fails)
+        let before = match wasm_filter {
+            false => "filters[0]: ",
+            true => "wasm-filter: ",
         };
         for (list, says) in [
             ("LIBPANDOC_TEST_A,A B", r#""A B""#),
@@ -449,8 +450,8 @@ fn a_wasm_filter_is_given_the_variables_named() {
         ] {
             let (status, out, err) = run(wasm_filter, Some(list));
             assert_eq!(status, if wasm_filter { 1 } else { 83 }, "{out} {err}");
-            let says = format!("{prog}: LIBPANDOC_WASM_ENV: not a variable's name: {says}\n");
-            assert!(err.ends_with(&says), "{err}");
+            let says = format!("{before}LIBPANDOC_WASM_ENV: not a variable's name: {says}");
+            assert!(err.trim_end().ends_with(&says), "{err}");
             assert!(!err.contains("canary"), "{err}");
         }
     }

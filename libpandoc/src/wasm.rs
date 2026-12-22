@@ -57,8 +57,8 @@
 //! or white space, is an error naming it). A program gives one filter its
 //! own instead ([`WasmFilter::pass_env`] by name, [`WasmFilter::envs`]
 //! with values, [`WasmFilter::no_env`]), whatever the variable says. The
-//! variable and the process's values are read when the filter is made
-//! (with [`WasmFilter::pass_env`], when it is called). The host's own
+//! variable and the process's values are read when the filter runs, as the
+//! other `LIBPANDOC_WASM_*` variables are (as in Python and Julia). The host's own
 //! names are never a grant's: its value, if it sets one, or none.
 //!
 //! A filter can't tell a variable not set from one not given, and the host
@@ -228,15 +228,6 @@ pub fn parse_memory(s: &str) -> Result<Option<usize>, String> {
         .ok_or_else(|| format!("{MAX_MEMORY_VAR}: bytes, or with k, m or g, not {s:?}"))
 }
 
-/// The limits the environment sets.
-pub(crate) fn env_limits() -> Result<(Option<Duration>, Option<usize>), String> {
-    let var = |k| std::env::var(k).unwrap_or_default();
-    Ok((
-        parse_timeout(&var(TIMEOUT_VAR))?,
-        parse_memory(&var(MAX_MEMORY_VAR))?,
-    ))
-}
-
 /// The directories `LIBPANDOC_WASM_DIRS` gives (empty entries skipped).
 fn env_dirs() -> Vec<Dir> {
     std::env::var_os(DIRS_VAR)
@@ -273,18 +264,17 @@ fn process_value(name: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// Give a filter `name` with `value`, in place of the same name given
+/// Give a filter `name` with `value` (`None`: this process's), in place of the same name given
 /// before.
-fn grant(env: &mut Vec<(String, String)>, name: &str, value: String) {
+fn grant(env: &mut Vec<(String, Option<String>)>, name: &str, value: Option<String>) {
     env.retain(|(k, _)| k != name);
     env.push((name.to_owned(), value));
 }
 
 /// The variables `LIBPANDOC_WASM_ENV` names (`NAME,NAME`, empty entries
-/// skipped), with this process's values; one it doesn't have is left out.
-/// An error, naming the variable and the entry, for an entry that can't be
+/// skipped). An error, naming the variable and the entry, for an entry that can't be
 /// a name.
-fn env_vars() -> Result<Vec<(String, String)>, String> {
+fn env_names() -> Result<Vec<(String, Option<String>)>, String> {
     let Some(list) = std::env::var_os(ENV_VAR) else {
         return Ok(Vec::new());
     };
@@ -294,9 +284,7 @@ fn env_vars() -> Result<Vec<(String, String)>, String> {
     let mut env = Vec::new();
     for name in list.split(',').filter(|n| !n.is_empty()) {
         check_name(name).map_err(|e| format!("{ENV_VAR}: {e}"))?;
-        if let Some(v) = process_value(name).map_err(|e| format!("{ENV_VAR}: {e}"))? {
-            grant(&mut env, name, v);
-        }
+        grant(&mut env, name, None);
     }
     Ok(env)
 }
@@ -390,13 +378,19 @@ fn relative(from: &Path, to: &Path) -> Option<String> {
 pub struct WasmFilter {
     name: String,
     module: Module,
-    dirs: Vec<Dir>,
-    /// whether the program said which directories (else the variable's)
-    named: bool,
-    /// the variables it is given besides the host's own, with their values
-    env: Vec<(String, String)>,
-    /// whether the program said which variables (else the variable's)
-    env_named: bool,
+    // what the program said; `None`: what the environment's variable says
+    // when the filter runs
+    dirs: Option<Vec<Dir>>,
+    /// the variables it is given besides the host's own, each with its
+    /// value, or `None` for this process's when it runs
+    env: Option<Vec<(String, Option<String>)>>,
+    timeout: Option<Option<Duration>>,
+    max_memory: Option<Option<usize>>,
+}
+
+/// The limits a run has.
+#[derive(Clone, Copy)]
+struct Bounds {
     timeout: Option<Duration>,
     max_memory: Option<usize>,
 }
@@ -407,35 +401,47 @@ impl WasmFilter {
         let path = path.as_ref();
         let module = Module::from_file(engine(), path)
             .map_err(|e| format!("{}: not a wasm filter: {e}", path.display()))?;
-        Self::new(path.display().to_string(), module)
+        Ok(Self::new(path.display().to_string(), module))
     }
 
     /// Compile a filter from its bytes; `name` is its first argument.
     pub fn from_bytes(name: &str, wasm: &[u8]) -> Result<Self, BoxError> {
         let module =
             Module::new(engine(), wasm).map_err(|e| format!("{name}: not a wasm filter: {e}"))?;
-        Self::new(name.to_owned(), module)
+        Ok(Self::new(name.to_owned(), module))
     }
 
-    fn new(name: String, module: Module) -> Result<Self, BoxError> {
+    fn new(name: String, module: Module) -> Self {
         pandoc_version();
-        let (timeout, max_memory) = env_limits()?;
-        Ok(WasmFilter {
+        WasmFilter {
             name,
             module,
-            dirs: env_dirs(),
-            named: false,
-            env: env_vars()?,
-            env_named: false,
-            timeout,
-            max_memory,
+            dirs: None,
+            env: None,
+            timeout: None,
+            max_memory: None,
+        }
+    }
+
+    /// The limits of a run beginning now.
+    fn bounds(&self) -> Result<Bounds, String> {
+        let var = |k| std::env::var(k).unwrap_or_default();
+        Ok(Bounds {
+            timeout: match self.timeout {
+                Some(t) => t,
+                None => parse_timeout(&var(TIMEOUT_VAR))?,
+            },
+            max_memory: match self.max_memory {
+                Some(m) => m,
+                None => parse_memory(&var(MAX_MEMORY_VAR))?,
+            },
         })
     }
 
     /// Stop the filter after this long (`None`: never), instead of what
     /// `LIBPANDOC_WASM_TIMEOUT` says.
     pub fn timeout(mut self, timeout: Option<Duration>) -> Self {
-        self.timeout = timeout;
+        self.timeout = Some(timeout);
         self
     }
 
@@ -443,7 +449,7 @@ impl WasmFilter {
     /// far as wasm allows, 4 GiB), instead of what
     /// `LIBPANDOC_WASM_MAX_MEMORY` says.
     pub fn max_memory(mut self, bytes: Option<usize>) -> Self {
-        self.max_memory = bytes;
+        self.max_memory = Some(bytes);
         self
     }
 
@@ -454,8 +460,8 @@ impl WasmFilter {
     /// the other calls below. They are looked at when the filter runs: one
     /// that doesn't exist, or isn't a directory, fails it then.
     pub fn dirs<P: Into<PathBuf>>(mut self, dirs: impl IntoIterator<Item = P>) -> Self {
-        self.own();
         self.dirs
+            .get_or_insert_default()
             .extend(dirs.into_iter().map(|d| Dir::Host(d.into())));
         self
     }
@@ -464,8 +470,7 @@ impl WasmFilter {
     /// `writable`), instead of what `LIBPANDOC_WASM_DIRS` says; with those
     /// given by the other calls.
     pub fn preopen(mut self, host: impl Into<PathBuf>, guest: &str, writable: bool) -> Self {
-        self.own();
-        self.dirs.push(Dir::Exact(Preopen {
+        self.dirs.get_or_insert_default().push(Dir::Exact(Preopen {
             host: host.into(),
             guest: guest.into(),
             writable,
@@ -476,35 +481,25 @@ impl WasmFilter {
     /// See no directory at all, whatever `LIBPANDOC_WASM_DIRS` says (and
     /// none of those given before).
     pub fn no_files(mut self) -> Self {
-        self.own();
-        self.dirs.clear();
+        self.dirs = Some(Vec::new());
         self
     }
 
-    /// The program says which directories: the variable's are dropped.
-    fn own(&mut self) {
-        if !self.named {
-            self.dirs.clear();
-            self.named = true;
-        }
-    }
-
     /// Give the filter these variables of this process, with their values
-    /// at this call (one the process doesn't have is left out), instead of
-    /// those `LIBPANDOC_WASM_ENV` names; with those given by the other
-    /// calls below. An error if a name can't be a variable's (empty, or
-    /// with `=`, a NUL or white space) or a value isn't UTF-8.
+    /// when it runs (one the process doesn't have then is left out; one
+    /// whose value isn't UTF-8 fails it), instead of those
+    /// `LIBPANDOC_WASM_ENV` names; with those given by the other calls
+    /// below. An error if a name can't be a variable's (empty, or with `=`,
+    /// a NUL or white space).
     pub fn pass_env<S: AsRef<str>>(
         mut self,
         names: impl IntoIterator<Item = S>,
     ) -> Result<Self, BoxError> {
-        self.own_env();
+        let env = self.env.get_or_insert_default();
         for name in names {
             let name = name.as_ref();
             check_name(name).map_err(|e| format!("{}: {e}", self.name))?;
-            if let Some(v) = process_value(name).map_err(|e| format!("{}: {e}", self.name))? {
-                grant(&mut self.env, name, v);
-            }
+            grant(env, name, None);
         }
         Ok(self)
     }
@@ -516,14 +511,14 @@ impl WasmFilter {
         mut self,
         vars: impl IntoIterator<Item = (K, V)>,
     ) -> Result<Self, BoxError> {
-        self.own_env();
+        let env = self.env.get_or_insert_default();
         for (name, value) in vars {
             let (name, value) = (name.as_ref(), value.as_ref());
             check_name(name).map_err(|e| format!("{}: {e}", self.name))?;
             if value.contains('\0') {
                 return Err(format!("{}: {name}: its value has a NUL", self.name).into());
             }
-            grant(&mut self.env, name, value.to_owned());
+            grant(env, name, Some(value.to_owned()));
         }
         Ok(self)
     }
@@ -531,27 +526,39 @@ impl WasmFilter {
     /// Give the filter no variable but the host's own, whatever
     /// `LIBPANDOC_WASM_ENV` says (and none of those given before).
     pub fn no_env(mut self) -> Self {
-        self.own_env();
-        self.env.clear();
+        self.env = Some(Vec::new());
         self
     }
 
-    /// The program says which variables: the variable's are dropped.
-    fn own_env(&mut self) {
-        if !self.env_named {
-            self.env.clear();
-            self.env_named = true;
+    /// The variables of a run beginning now, with their values.
+    fn vars(&self) -> Result<Vec<(String, String)>, String> {
+        let names;
+        let (given, whose) = match &self.env {
+            Some(given) => (given, self.name.as_str()),
+            None => {
+                names = env_names()?;
+                (&names, ENV_VAR)
+            }
+        };
+        let mut env = Vec::new();
+        for (name, value) in given {
+            let value = match value {
+                Some(v) => Some(v.clone()),
+                None => process_value(name).map_err(|e| format!("{whose}: {e}"))?,
+            };
+            env.extend(value.map(|v| (name.clone(), v)));
         }
+        Ok(env)
     }
 
     /// What the filter sees: the program's names as given, the host's
     /// directories by theirs (the first of a name kept).
     fn preopens(&self) -> Result<Vec<Preopen>, String> {
         let mut preopens: Vec<Preopen> = Vec::new();
-        for d in &self.dirs {
+        for d in self.dirs.clone().unwrap_or_else(env_dirs) {
             let names = match d {
-                Dir::Exact(p) => vec![p.clone()],
-                Dir::Host(h) => seen(h).map_err(|e| match self.named {
+                Dir::Exact(p) => vec![p],
+                Dir::Host(h) => seen(&h).map_err(|e| match self.dirs.is_some() {
                     true => format!("{}: {e}", self.name),
                     false => format!("{}: {DIRS_VAR}: {e}", self.name),
                 })?,
@@ -568,6 +575,8 @@ impl WasmFilter {
     /// Run the filter on a document (pandoc's JSON).
     pub fn run(&self, doc: &[u8], conversion: &Conversion) -> Result<Vec<u8>, BoxError> {
         let preopens = self.preopens()?;
+        let bounds = self.bounds()?;
+        let vars = self.vars()?;
         let stdout = MemoryOutputPipe::new(usize::MAX);
         let mut wasi = WasiCtxBuilder::new();
         wasi.stdin(MemoryInputPipe::new(doc.to_vec()))
@@ -578,7 +587,7 @@ impl WasmFilter {
         for (k, v) in env(conversion) {
             wasi.env(k, v);
         }
-        for (k, v) in &self.env {
+        for (k, v) in &vars {
             if !OWN_VARS.contains(&k.as_str()) {
                 wasi.env(k, v);
             }
@@ -597,18 +606,18 @@ impl WasmFilter {
             wasi: wasi.build_p1(),
             result: None,
             limits: Limits {
-                max_memory: self.max_memory,
+                max_memory: bounds.max_memory,
                 refused: false,
             },
-            deadline: self.timeout.and_then(|t| started.checked_add(t)),
+            deadline: bounds.timeout.and_then(|t| started.checked_add(t)),
             out_of_time: false,
         };
         let mut store = Store::new(engine(), host);
         store.limiter(|h| &mut h.limits);
-        if self.timeout.is_some() {
+        if bounds.timeout.is_some() {
             ticking();
         }
-        store.set_epoch_deadline(deadline(self.timeout));
+        store.set_epoch_deadline(deadline(bounds.timeout));
         let mut linker: Linker<Host> = Linker::new(engine());
         p1::add_to_linker_sync(&mut linker, |h| &mut h.wasi)?;
         add_libpandoc(&mut linker)?;
@@ -617,7 +626,7 @@ impl WasmFilter {
         let ran = start.call(&mut store, ());
         if store.data().out_of_time {
             // its time ran out in a call to pandoc: stopped, whatever it did
-            return Err(self.out_of_time(started).into());
+            return Err(self.out_of_time(started, bounds).into());
         }
         match ran {
             Ok(()) => {}
@@ -625,12 +634,12 @@ impl WasmFilter {
                 Some(I32Exit(0)) => {}
                 Some(I32Exit(n)) => {
                     let msg = format!("{} exited with status {n}", self.name);
-                    let msg = self.failed(msg, &e, &store, started, preopens.is_empty());
+                    let msg = self.failed(msg, &e, &store, started, bounds, preopens.is_empty());
                     return Err(msg.into());
                 }
                 None => {
                     let msg = format!("{}: {e}", self.name);
-                    let msg = self.failed(msg, &e, &store, started, preopens.is_empty());
+                    let msg = self.failed(msg, &e, &store, started, bounds, preopens.is_empty());
                     return Err(msg.into());
                 }
             },
@@ -650,18 +659,19 @@ impl WasmFilter {
         e: &wasmtime::Error,
         store: &Store<Host>,
         started: Instant,
+        bounds: Bounds,
         no_dirs: bool,
     ) -> String {
-        if let (Some(_), Some(wasmtime::Trap::Interrupt)) = (self.timeout, e.downcast_ref()) {
-            return self.out_of_time(started);
+        if let (Some(_), Some(wasmtime::Trap::Interrupt)) = (bounds.timeout, e.downcast_ref()) {
+            return self.out_of_time(started, bounds);
         }
-        if let (Some(m), true) = (self.max_memory, store.data().limits.refused) {
+        if let (Some(m), true) = (bounds.max_memory, store.data().limits.refused) {
             return format!(
                 "{}: out of memory, its limit being {m} bytes ({MAX_MEMORY_VAR})",
                 self.name
             );
         }
-        match (no_dirs, self.named) {
+        match (no_dirs, self.dirs.is_some()) {
             (false, _) => msg,
             (true, true) => format!("{msg} (it was given no directory)"),
             (true, false) => format!("{msg} (it was given no directory: {DIRS_VAR})"),
@@ -669,12 +679,12 @@ impl WasmFilter {
     }
 
     /// What a filter stopped by its time limit fails with.
-    fn out_of_time(&self, started: Instant) -> String {
+    fn out_of_time(&self, started: Instant, bounds: Bounds) -> String {
         format!(
             "{}: stopped after {:.1} s, its time limit ({TIMEOUT_VAR}: {})",
             self.name,
             started.elapsed().as_secs_f64(),
-            self.timeout.unwrap_or_default().as_secs_f64()
+            bounds.timeout.unwrap_or_default().as_secs_f64()
         )
     }
 
