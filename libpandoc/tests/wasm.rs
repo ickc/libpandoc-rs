@@ -17,6 +17,11 @@ use common::quick;
 fn filters() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
+        // a child of these tests takes its parent's: cargo puts the files in
+        // place anew at each build, and the parent's other tests read them
+        if let Some(built) = std::env::var_os("WASM_FILTERS_BUILT") {
+            return built.into();
+        }
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../filters");
         let status = Command::new(env!("CARGO"))
             .args(["build", "--release", "--target", "wasm32-wasip1", "--quiet"])
@@ -183,6 +188,7 @@ fn a_programs_choice_replaces_the_variable() {
             "--nocapture",
             "--test-threads=1",
         ])
+        .env("WASM_FILTERS_BUILT", filters())
         .env("LIBPANDOC_WASM_DIRS", &dir)
         .env("WASM_DIRS_CHILD", &other)
         .env("WASM_DIRS_FILE", named(&dir.join("part.txt")))
