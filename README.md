@@ -131,7 +131,7 @@ other formats work with them.
 |---|---|
 | `pfm`, `pfm+mark-smart` | pandadown: pandoc's Markdown on CommonMark's rules, which only it has |
 | `pandadown:commonmark_x`, `pandadown:gfm`, `pandadown:commonmark`, `pandadown:pfm` | pandadown |
-| `pandadown:html` (written only) | pandadown: what pandoc's `html` is with `--mathjax --wrap=preserve --syntax-highlighting=none`, as a fragment |
+| `pandadown:html` (written only) | pandadown: what pandoc's `html` is with `--mathjax --wrap=preserve --syntax-highlighting=none`; a fragment, a whole page being `html`'s |
 | `commonmark_x`, `markdown`, `html`, ... | pandoc |
 | `pandoc:commonmark_x` | pandoc, said so |
 

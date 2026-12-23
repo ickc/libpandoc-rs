@@ -38,7 +38,12 @@ pub(crate) fn answer(input: &[u8], context: &[u8]) -> Result<Vec<u8>, BoxError> 
         if !extensions.is_empty() {
             return Err(format!("pandadown:html has no extensions ({extensions})").into());
         }
-        return Ok(pandadown::to_html(&panir::from_str(input)?).into_bytes());
+        let doc = panir::from_str(input)?;
+        // (a document has its metadata only when the output is standalone)
+        if context["writer-options"]["template"] == true || !doc.meta.is_empty() {
+            return Err("pandadown:html is a fragment: html writes a whole page".into());
+        }
+        return Ok(pandadown::to_html(&doc).into_bytes());
     }
     let extensions = Extensions::from_format(format)?;
     let columns = |options: &str| {

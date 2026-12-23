@@ -190,6 +190,18 @@ fn html() {
     assert_eq!(ours.text(), write_with(&doc, &options).unwrap().text());
     assert_ne!(ours.text(), write(&doc, "html").unwrap().text());
 
+    // a page of its own is pandoc's to write
+    for whole in [
+        json!({"standalone": true, "metadata": {"title": "T"}}),
+        json!({"standalone": true, "include-before-body": [concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")]}),
+    ] {
+        let mut options = whole;
+        options["from"] = "pfm".into();
+        options["to"] = "pandadown:html".into();
+        let e = convert(&options, Some(b"a")).unwrap_err();
+        assert!(e.message.contains("is a fragment"), "{}", e.message);
+    }
+
     let e = read("<p>a</p>", "pandadown:html").unwrap_err();
     assert!(e.message.contains("written, not read"), "{}", e.message);
     let e = write(&doc, "pandadown:html+smart").unwrap_err();
