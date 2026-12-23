@@ -11,8 +11,9 @@ values, and filters written in Rust run inside a conversion.
 | `libpandoc` | the safe API: `convert`, `convert_args`, `read`, `read_many`, `write`, `query`, filters in Rust (`convert_with`), wasm filters and the directory sandbox (feature `wasm`) |
 | `pandocrs` | the pandoc command in process, running Rust filters itself: compiled in, or `.wasm` |
 
-Status: prototype. Tier 3 in the project's priorities (after Python, and
-JavaScript/wasm).
+Status: alpha (0.1): what the [Python package](https://github.com/ickc/libpandoc-python)
+and [para](https://github.com/ickc/parasite) are built on. While it is 0.x, a change that
+breaks the API takes a new minor version.
 
 ```rust
 use libpandoc::Filter;
