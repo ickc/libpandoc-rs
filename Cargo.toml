@@ -12,16 +12,18 @@ edition = "2024"
 rust-version = "1.97"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/ickc/libpandoc-rs"
+readme = "README.md"
 authors = ["Kolen Cheung <christian.kolen@gmail.com>"]
 
 [workspace.dependencies]
 libpandoc-sys = { path = "libpandoc-sys", version = "0.1.0" }
 libpandoc = { path = "libpandoc", version = "0.1.0" }
 # panir, its main (ickc/panir#27: pandoc-types 1.23 and 1.24, Conversion non-exhaustive)
-panir = { git = "https://github.com/ickc/panir", rev = "bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb" }
+# (the version is what a published crate uses, from crates.io; here, the commit)
+panir = { git = "https://github.com/ickc/panir", rev = "bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb", version = "0.2.0" }
 # pandadown, its main; on the
 # same panir as here, so that a document is one type
-pandadown = { git = "https://github.com/ickc/pandadown", rev = "9a510844e511952f61dc12c1175c50e5e3491f07" }
+pandadown = { git = "https://github.com/ickc/pandadown", rev = "9a510844e511952f61dc12c1175c50e5e3491f07", version = "0.1.0" }
 serde_json = { version = "1", features = ["raw_value"] }
 
 # every `unsafe` says why it is sound (a `// SAFETY:` comment), and an
