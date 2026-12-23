@@ -42,7 +42,7 @@
 //!
 //! Two engines (the `pandadown` feature, on by default): beside pandoc's own
 //! formats, `pfm` and `pandadown:commonmark`, `pandadown:commonmark_x` and
-//! `pandadown:gfm` are read and written by
+//! `pandadown:gfm` are read and written, and `pandadown:html` written, by
 //! [pandadown](https://github.com/ickc/pandadown), in Rust, wherever a format
 //! is taken: conversions, the command, [`read_many`], included files.
 //! Everything else is pandoc's: `commonmark_x`, or `pandoc:commonmark_x` to

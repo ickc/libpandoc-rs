@@ -11,12 +11,14 @@ use crate::BoxError;
 
 /// The formats of pandadown's, by the names pandoc is given: pfm, which only
 /// it has, and those pandoc has too, with the engine's name before them.
-pub(crate) const FORMATS: [&str; 5] = [
+/// (`pandadown:html` is written only.)
+pub(crate) const FORMATS: [&str; 6] = [
     "pfm",
     "pandadown:pfm",
     "pandadown:commonmark",
     "pandadown:commonmark_x",
     "pandadown:gfm",
+    "pandadown:html",
 ];
 
 /// Read a text or write a document (`input`), as `context` says
@@ -29,6 +31,15 @@ pub(crate) fn answer(input: &[u8], context: &[u8]) -> Result<Vec<u8>, BoxError> 
     // (pandoc takes a format's name in any case)
     let format = format.to_lowercase();
     let format = format.strip_prefix("pandadown:").unwrap_or(&format);
+    if let Some(extensions) = format.strip_prefix("html") {
+        if context["call"].as_str() != Some("write") {
+            return Err("pandadown:html is written, not read".into());
+        }
+        if !extensions.is_empty() {
+            return Err(format!("pandadown:html has no extensions ({extensions})").into());
+        }
+        return Ok(pandadown::to_html(&panir::from_str(input)?).into_bytes());
+    }
     let extensions = Extensions::from_format(format)?;
     let columns = |options: &str| {
         let n = context[options]["columns"].as_u64();
