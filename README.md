@@ -301,14 +301,14 @@ cargo install pandocrs    # downloads libpandoc once (~60 MB)
 
 On Windows, add the downloaded `bin` to `PATH` (the build says where).
 
-The download is a fixed release of libpandoc's (`v0.1.0`), and the SHA-256
+The download is a fixed release of libpandoc's (`v0.1.1`), and the SHA-256
 of each of its files is pinned here (`libpandoc-sys/build.rs`): a file that
 is not the one meant fails the build. To build with another libpandoc, set
 `LIBPANDOC_PREFIX`.
 
 With the `wasm` feature (on in pandocrs) it also finds libpandoc.wasm, for
 the directory sandbox: `$LIBPANDOC_WASM` if set when building, else the one
-in the download directory (`v0.1.0/libpandoc.wasm`), else, with
+in the download directory (`v0.1.1/libpandoc.wasm`), else, with
 `download`, the release's (~60 MB, once), with its licence notices beside
 it (`libpandoc-wasm-THIRD-PARTY-NOTICES.txt`). Its path is built in;
 `$LIBPANDOC_WASM` at run time overrides it.

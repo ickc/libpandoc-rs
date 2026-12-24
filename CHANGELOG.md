@@ -7,7 +7,7 @@ One version for the three crates (`RELEASING.md`).
 The first release. An alpha: the API can still break.
 
 - **`libpandoc-sys`**: the raw C ABI of
-  [libpandoc](https://github.com/ickc/libpandoc) v0.1.0; finds an installed
+  [libpandoc](https://github.com/ickc/libpandoc) v0.1.1; finds an installed
   library, or (feature `download`) fetches the release's, each file checked
   against a pinned SHA-256.
 - **`libpandoc`**: pandoc in process: conversions, documents as
