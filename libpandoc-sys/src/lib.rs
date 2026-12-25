@@ -267,7 +267,7 @@ mod tests {
     fn safe_functions() {
         // any number of times, from any thread, with any argument
         assert_eq!(pandoc_init(), 0);
-        assert_eq!(std::thread::spawn(|| pandoc_init()).join().unwrap(), 0);
+        assert!(std::thread::spawn(|| pandoc_init() == 0).join().unwrap());
         // (the number is set only until pandoc's threads have grown, which
         // another test of this process may have caused: then the answer is
         // the number in effect)

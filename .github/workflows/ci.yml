@@ -17,7 +17,7 @@ concurrency:
 env:
   LIBPANDOC_REPO: ickc/libpandoc
   # the one libpandoc-sys/build.rs pins
-  LIBPANDOC_RELEASE: v0.1.0
+  LIBPANDOC_RELEASE: v0.1.1
   CARGO_TERM_COLOR: always
 
 jobs:
