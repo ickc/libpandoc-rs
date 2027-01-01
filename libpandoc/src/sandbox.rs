@@ -43,8 +43,12 @@
 //! `"untrusted": {"cancel-token": N}`) stops the module from outside, as
 //! the time limit does.
 //!
-//! The module: `$LIBPANDOC_WASM`, else the one libpandoc-sys found or
-//! downloaded at build time. Compiled once (seconds to a minute, and about
+//! The module: `$LIBPANDOC_WASM`, else one a binding gave, else the one
+//! installed with the running program (`share/libpandoc/libpandoc.wasm`
+//! beside the `bin` it is in: `module_beside`), else the one libpandoc-sys
+//! found or downloaded at build time. Never one of the working directory,
+//! `PATH` or a conda environment's variable: the module is the sandbox.
+//! Compiled once (seconds to a minute, and about
 //! 7 GB of memory meanwhile), into a file of this user's cache that each
 //! process maps (`module`); one process compiles it at a time, others wait
 //! and map what it wrote. [`crate::prepare_sandbox`] does it ahead of the
@@ -487,17 +491,50 @@ pub(crate) fn give_wasm(path: PathBuf) {
     *GIVEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(path);
 }
 
-/// libpandoc.wasm: `$LIBPANDOC_WASM`, else the one libpandoc-sys found.
+/// libpandoc.wasm of the installation holding the program `exe`:
+/// `share/libpandoc/` beside the `bin` it is in (a conda or pixi
+/// environment's prefix, `/usr`, an unpacked release). On `windows` also,
+/// for a program in a conda environment's `Library\bin`, the environment's
+/// own `share`, where a package for every platform installs. A program in
+/// any other folder has no installation to look in.
+fn module_beside(exe: &Path, windows: bool) -> Option<PathBuf> {
+    let named = |dir: &Path, name: &str| {
+        dir.file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    let bin = exe.parent().filter(|d| named(d, "bin"))?;
+    let root = bin.parent()?;
+    let environment = root.parent().filter(|_| windows && named(root, "Library"));
+    [Some(root), environment]
+        .into_iter()
+        .flatten()
+        .map(|r| r.join("share").join("libpandoc").join("libpandoc.wasm"))
+        .find(|m| m.is_file())
+}
+
+/// [`module_beside`] the running program (resolved: one started through a
+/// link is where it really is).
+fn installed_module() -> Option<PathBuf> {
+    let exe = std::env::current_exe()
+        .and_then(|e| e.canonicalize())
+        .ok()?;
+    module_beside(&exe, cfg!(windows))
+}
+
+/// libpandoc.wasm: `$LIBPANDOC_WASM`, else the one given ([`give_wasm`]),
+/// else the program's installation's, else the one libpandoc-sys found.
 fn wasm_path() -> Result<PathBuf, String> {
     std::env::var_os(WASM_VAR)
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .or_else(|| GIVEN.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        .or_else(installed_module)
         .or(option_env!("LIBPANDOC_WASM_BUILT").map(PathBuf::from))
         .ok_or_else(|| {
             format!(
                 "a sandbox runs pandoc in libpandoc.wasm, and there is none: \
-                 set {WASM_VAR}, or build with libpandoc-sys's `download` feature"
+                 set {WASM_VAR}, install it as share/libpandoc/libpandoc.wasm beside the \
+                 program's bin, or build with libpandoc-sys's `download` feature"
             )
         })
 }
@@ -1372,6 +1409,31 @@ pub(crate) fn main<S: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_module_of_the_programs_installation() {
+        let tmp = std::env::temp_dir().join(format!("libpandoc-beside-{}", std::process::id()));
+        let put = |prefix: &Path| {
+            let dir = prefix.join("share").join("libpandoc");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("libpandoc.wasm"), "").unwrap();
+            dir.join("libpandoc.wasm")
+        };
+        let exe = tmp.join("env").join("Library").join("bin").join("p.exe");
+        assert_eq!(module_beside(&exe, true), None);
+        // a conda environment's on Windows: its prefix's share
+        let environment = put(&tmp.join("env"));
+        assert_eq!(module_beside(&exe, true), Some(environment));
+        assert_eq!(module_beside(&exe, false), None);
+        // the one beside `bin` comes first
+        let beside = put(&tmp.join("env").join("Library"));
+        assert_eq!(module_beside(&exe, true), Some(beside.clone()));
+        assert_eq!(module_beside(&exe, false), Some(beside));
+        // a program that is not in a `bin` has no installation
+        let loose = tmp.join("env").join("Library").join("tools").join("p.exe");
+        assert_eq!(module_beside(&loose, true), None);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 
     #[test]
     fn the_compiled_module_is_kept_and_mapped() {

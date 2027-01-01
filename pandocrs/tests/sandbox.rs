@@ -576,3 +576,31 @@ fn without_wasm_the_sandbox_is_refused() {
         );
     }
 }
+
+/// Installed as an environment's `bin` and `share`, pandocrs takes the module
+/// there without being told: one that is no module is the one it names.
+#[cfg(feature = "wasm")]
+#[test]
+fn the_module_installed_beside_the_program() {
+    let env = lab().join("env");
+    let (bin, share) = (env.join("bin"), env.join("share").join("libpandoc"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&share).unwrap();
+    let program = bin.join(format!("pandocrs{}", std::env::consts::EXE_SUFFIX));
+    // (a link, not a copy: a file just written can't always be run)
+    std::fs::hard_link(env!("CARGO_BIN_EXE_pandocrs"), &program).unwrap();
+    let module = share.join("libpandoc.wasm");
+    std::fs::write(&module, "not a module").unwrap();
+    let out = Command::new(&program)
+        .current_dir(lab().join("work"))
+        .env_remove("LIBPANDOC_WASM")
+        .env_remove("LIBPANDOC_COMPILED_DIR")
+        .env_remove("LIBPANDOC_SANDBOX_WRITE")
+        .env("LIBPANDOC_SANDBOX", ".")
+        .args(["doc.md", "-t", "html"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains(&module.display().to_string()), "{err}");
+}

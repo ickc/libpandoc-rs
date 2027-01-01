@@ -102,6 +102,18 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets --all-features -- -D warnings
           cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+      - name: The notices of what the programs link are current
+        if: matrix.subdir == 'linux-64'
+        run: |
+          v=0.8.4 t=x86_64-unknown-linux-musl
+          f="cargo-about-$v-$t.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/$f" "https://github.com/EmbarkStudios/cargo-about/releases/download/$v/$f"
+          echo "$ABOUT_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/about"
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/about" --strip-components=1 "cargo-about-$v-$t/cargo-about"
+          PATH="$RUNNER_TEMP/about:$PATH" scripts/notices --check
+        env:
+          ABOUT_SHA256: c7381aa0cdc41fc0ee662cec8daa260da7817ad8ddea04cd4ddad425460adf14
       # every conversion in the tests is limited (pandocrs's tests set their
       # own): a conversion that hangs fails in minutes
       - name: Test
