@@ -34,8 +34,8 @@
 //! release's, downloaded there once with its licence notices beside it
 //! (`libpandoc-wasm-THIRD-PARTY-NOTICES.txt`; the library's archive has its
 //! own, `COPYING.md` and `THIRD-PARTY-NOTICES`). Its path goes to dependents as
-//! `DEP_PANDOC_WASM` (the `libpandoc` crate builds it in; `$LIBPANDOC_WASM`
-//! still overrides it at run time).
+//! `DEP_PANDOC_WASM` (the `libpandoc` crate builds it in; at run time
+//! `$LIBPANDOC_WASM`, and one installed beside the program, come first).
 //!
 //! On docs.rs (no library, no network) nothing is linked.
 
@@ -98,8 +98,9 @@ fn main() {
             // DEP_PANDOC_WASM for dependents
             Some(wasm) => println!("cargo:wasm={}", wasm.display()),
             None => println!(
-                "cargo:warning=libpandoc.wasm not found: set LIBPANDOC_WASM (at build or run \
-                 time) or enable the `download` feature, for conversions in a sandbox"
+                "cargo:warning=libpandoc.wasm not found: for conversions in a sandbox, set \
+                 LIBPANDOC_WASM (at build or run time), install it beside the program \
+                 (share/libpandoc/) or enable the `download` feature"
             ),
         }
     }

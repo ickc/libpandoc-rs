@@ -310,8 +310,15 @@ With the `wasm` feature (on in pandocrs) it also finds libpandoc.wasm, for
 the directory sandbox: `$LIBPANDOC_WASM` if set when building, else the one
 in the download directory (`v0.1.1/libpandoc.wasm`), else, with
 `download`, the release's (~60 MB, once), with its licence notices beside
-it (`libpandoc-wasm-THIRD-PARTY-NOTICES.txt`). Its path is built in;
-`$LIBPANDOC_WASM` at run time overrides it.
+it (`libpandoc-wasm-THIRD-PARTY-NOTICES.txt`). Its path is built in.
+
+When the program runs, the module is `$LIBPANDOC_WASM`; else the one
+installed with the program, `share/libpandoc/libpandoc.wasm` beside the
+`bin` the program is in (a conda or pixi environment, `/usr/local`, an
+unpacked release; on Windows also `PREFIX\share` for a program in
+`PREFIX\Library\bin`); else the one whose path was built in. The module is
+the sandbox, so it is never looked for in the working directory, `PATH` or
+`$CONDA_PREFIX`.
 
 At run time no `LD_LIBRARY_PATH` is needed: the directory is baked in as an
 rpath (`DEP_PANDOC_RPATH`, which a program's build script passes to the
@@ -731,3 +738,9 @@ library is installed (`LIBPANDOC_PREFIX`, conda) or downloaded by the
 `COPYING.md` and `THIRD-PARTY-NOTICES` beside `lib/`; libpandoc.wasm is
 downloaded with `libpandoc-wasm-THIRD-PARTY-NOTICES.txt` beside it. A
 program that ships libpandoc ships those with it.
+
+A program built from these crates links others: `RUST-NOTICES.txt` has the
+licences of the Rust crates in `pandocrs` and `wasm-filter` (made by
+`scripts/notices` from `Cargo.lock`), and `pandadown-THIRD-PARTY-NOTICES.md`
+those of the code pandadown came from, as pandadown ships them at the commit
+built. Both go with a binary.

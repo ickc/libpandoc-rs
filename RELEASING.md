@@ -35,7 +35,8 @@ required reviewers, to approve each release).
 ## Each release
 
 1. Set the version in `Cargo.toml`, run `cargo metadata > /dev/null` to bring
-   `Cargo.lock` up to date, write its entry in `CHANGELOG.md`, commit, push;
+   `Cargo.lock` up to date, run `scripts/notices` (after any change of
+   `Cargo.lock`; CI checks it), write its entry in `CHANGELOG.md`, commit, push;
    wait for CI.
 2. A rehearsal: run the "Release" workflow by hand (`gh workflow run
    release.yml`). It runs all of CI and builds each crate from its package;

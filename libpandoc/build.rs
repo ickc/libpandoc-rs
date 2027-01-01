@@ -8,8 +8,8 @@
 // which needs `libpandoc-sys` as a dependency (for `links`); see pandocrs.
 //
 // With the `wasm` feature, libpandoc-sys also found libpandoc.wasm (or
-// downloaded it): its path is built in (`LIBPANDOC_WASM` overrides it when
-// the program runs).
+// downloaded it): its path is built in (when the program runs,
+// `LIBPANDOC_WASM` and one installed beside it come first: src/sandbox.rs).
 fn main() {
     println!("cargo:rerun-if-env-changed=DEP_PANDOC_RPATH");
     println!("cargo:rerun-if-env-changed=DEP_PANDOC_WASM");

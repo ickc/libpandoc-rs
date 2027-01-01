@@ -18,3 +18,8 @@ The first release. An alpha: the API can still break.
   sandbox.
 - **`pandocrs`**: the pandoc command in process, running filters itself,
   compiled in or as `.wasm`.
+- libpandoc.wasm is found, without `LIBPANDOC_WASM`, where it is installed
+  with the program: `share/libpandoc/` beside its `bin` (as a conda or pixi
+  environment has it), before the path built in.
+- `RUST-NOTICES.txt` and `pandadown-THIRD-PARTY-NOTICES.md`: the notices of
+  what the programs link.

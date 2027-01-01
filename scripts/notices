@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# The notices that go with every binary of pandocrs and wasm-filter, committed,
+# so that a build needs no cargo-about; run this after changing Cargo.lock.
+#
+#   RUST-NOTICES.txt                  the licences of the Rust crates linked in
+#   pandadown-THIRD-PARTY-NOTICES.md  pandadown's own, of the code it came from,
+#                                     at the commit Cargo.lock names
+#
+#   scripts/notices           write them
+#   scripts/notices --check   fail if they are not what would be written (CI)
+#
+# Needs cargo-about (CI's pin: 0.8.4) and jq. A crate whose licence is not in
+# about.toml fails: read it, then add it there. The texts are read from the
+# sources cargo fetches (--offline: no clearlydefined.io).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp "${TMPDIR:-/tmp}/notices.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cargo fetch --locked
+cargo about generate --locked --offline --fail -m pandocrs/Cargo.toml -o "$tmp" about.hbs
+pandadown=$(cargo metadata --locked --offline --format-version 1 |
+    jq -er '.packages[] | select(.name == "pandadown") | .manifest_path')
+theirs=${pandadown%Cargo.toml}THIRD-PARTY-NOTICES.md
+if [[ ${1:-} == --check ]]; then
+    diff -u RUST-NOTICES.txt "$tmp" || { echo "run scripts/notices" >&2; exit 1; }
+    diff -u pandadown-THIRD-PARTY-NOTICES.md "$theirs" || { echo "run scripts/notices" >&2; exit 1; }
+else
+    cat "$tmp" > RUST-NOTICES.txt
+    cat "$theirs" > pandadown-THIRD-PARTY-NOTICES.md
+fi
