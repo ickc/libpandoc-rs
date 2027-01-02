@@ -30,7 +30,7 @@
 //! With the `wasm` feature (the `libpandoc` crate's, for conversions in a
 //! directory sandbox), libpandoc.wasm too, the same for every target:
 //! `$LIBPANDOC_WASM` if set at build time, else the one in the download
-//! directory (`v0.1.1/libpandoc.wasm`), else, with `download`, the
+//! directory (`v0.2.0/libpandoc.wasm`), else, with `download`, the
 //! release's, downloaded there once with its licence notices beside it
 //! (`libpandoc-wasm-THIRD-PARTY-NOTICES.txt`; the library's archive has its
 //! own, `COPYING.md` and `THIRD-PARTY-NOTICES`). Its path goes to dependents as
@@ -160,32 +160,32 @@ fn download(_windows: bool) -> Option<PathBuf> {
 /// of it that is fetched (a target's archive, libpandoc.wasm and its
 /// notices), from the release's `SHA256SUMS`: a file that is not the one
 /// meant fails the build, wherever it came from.
-const RELEASE: &str = "v0.1.1";
+const RELEASE: &str = "v0.2.0";
 #[cfg(feature = "download")]
 const SHA256: &[(&str, &str)] = &[
     (
         "libpandoc-linux-64.tar.gz",
-        "160e8c38399dd1b5a2c2f79bdd5ee411a21a5117293a3fc5e6d86090bb2752b4",
+        "2acd4c32640079af9c81d88341795fffcad7e8b6b23bbf4cab5f557e4b88e4ec",
     ),
     (
         "libpandoc-linux-aarch64.tar.gz",
-        "2bd67836f7440a420df12d86b05adb0560ddb0befd37611ce052e9c646c4b7c3",
+        "526cbe4fdd2a94ff1dabc091d0aa71f103bad1482f3e01666f1df65beeb7fc93",
     ),
     (
         "libpandoc-osx-64.tar.gz",
-        "d2f46978b4eb3f1d80ea8bc6bf945d5c96558ed858588cb714b5470447c6245a",
+        "8c44d36bdf8e86487960c5f1a6dc82c7f25e8db1eb2b26582649b69872436fe2",
     ),
     (
         "libpandoc-osx-arm64.tar.gz",
-        "46ccf03f37cab0294cedd8a9e7b07369d711828bcf95404a82b5a5a85dc5feac",
+        "ebfa8280f67d6f17b5cd5ca4591edc32b3ca9a6c9887b7f2d5fd022638751d03",
     ),
     (
         "libpandoc-win-64.tar.gz",
-        "d88ad01913380fc5de50ca235735965972f19ac5248c3d2c26d1ae9416e9ea4c",
+        "1309a92e296293e618e5600d1769d08c37e170946f071d29de97cd364e4697ef",
     ),
     (
         "libpandoc.wasm",
-        "4e3b999ff885c28006dd8f3bfc6ad7a05ecd90f634b6cbefd90b788c0d5f567a",
+        "6a238c010bc677c925fe392f1a66bf07911e1f797e9febd47ea1a2b6140e9f23",
     ),
     (
         "libpandoc-wasm-THIRD-PARTY-NOTICES.txt",
